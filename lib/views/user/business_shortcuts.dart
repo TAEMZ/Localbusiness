@@ -1,90 +1,83 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
 import 'filtered_business_page.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
 
 class BusinessShortcuts extends StatelessWidget {
   const BusinessShortcuts({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final localization = AppLocalizations.of(context)!;
-    final List<Map<String, dynamic>> shortcuts = [
-      {
-        'icon': Icons.restaurant,
-        'label': localization.restaurant,
-        'key': 'Restaurant'
-      },
-      {
-        'icon': Icons.cut,
-        'label': localization.hairdresser,
-        'key': 'Hairdresser'
-      },
-      {'icon': Icons.local_bar, 'label': localization.bar, 'key': 'Bar'},
-      {
-        'icon': Icons.delivery_dining,
-        'label': localization.delivery,
-        'key': 'Delivery'
-      },
-      {'icon': Icons.local_cafe, 'label': localization.coffee, 'key': 'Coffee'},
-      {
-        'icon': Icons.shopping_cart,
-        'label': localization.shopping,
-        'key': 'Shopping'
-      },
-      {
-        'icon': Icons.fitness_center,
-        'label': localization.fitness,
-        'key': 'Fitness'
-      },
-      {
-        'icon': Icons.health_and_safety,
-        'label': localization.health,
-        'key': 'Health'
-      },
-      {'icon': Icons.spa, 'label': localization.beauty, 'key': 'Beauty'},
-      {
-        'icon': Icons.theater_comedy,
-        'label': localization.entertainment,
-        'key': 'Entertainment'
-      },
-      {'icon': Icons.more_horiz, 'label': 'others', 'key': 'Other'},
+
+    final shortcuts = <(IconData, String, String)>[
+      (Icons.restaurant_outlined, localization.restaurant, 'Restaurant'),
+      (Icons.local_cafe_outlined, localization.coffee, 'Coffee'),
+      (Icons.shopping_bag_outlined, localization.shopping, 'Shopping'),
+      (Icons.content_cut_outlined, localization.hairdresser, 'Hairdresser'),
+      (Icons.local_bar_outlined, localization.bar, 'Bar'),
+      (Icons.delivery_dining_outlined, localization.delivery, 'Delivery'),
+      (Icons.fitness_center_outlined, localization.fitness, 'Fitness'),
+      (Icons.health_and_safety_outlined, localization.health, 'Health'),
+      (Icons.spa_outlined, localization.beauty, 'Beauty'),
+      (Icons.theater_comedy_outlined, localization.entertainment, 'Entertainment'),
+      (Icons.grid_view_outlined, 'Other', 'Other'),
     ];
 
     return SizedBox(
-      height: 90,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        children: shortcuts.map((shortcut) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: Icon(
-                    shortcut['icon'] as IconData,
-                    size: 30.0,
+      height: 44,
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: shortcuts.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (context, index) {
+            final (icon, label, key) = shortcuts[index];
+            return Material(
+              color: scheme.surface,
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => FilteredBusinessPage(
+                        category: key,
+                        isCustomCategory: key == 'Other',
+                      ),
+                    ),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: scheme.outline),
                   ),
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => FilteredBusinessPage(
-                          category: shortcut['key'] as String,
-                          isCustomCategory: shortcut['key'] == 'Other',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(icon, size: 17, color: scheme.primary),
+                      const SizedBox(width: 7),
+                      Text(
+                        label,
+                        style: textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
                         ),
                       ),
-                    );
-                  },
+                    ],
+                  ),
                 ),
-                Text(
-                  shortcut['label'] as String,
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ],
-            ),
-          );
-        }).toList(),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

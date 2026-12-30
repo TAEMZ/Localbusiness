@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:localbusiness/widgets/sonner_toast.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:logger/logger.dart';
 
@@ -24,6 +25,7 @@ class ShareService {
       );
     } catch (e, stackTrace) {
       _logger.e('Error sharing business', error: e, stackTrace: stackTrace);
+      if (!context.mounted) return;
       _showErrorSnackbar(context, 'Failed to share business');
     }
   }
@@ -55,11 +57,6 @@ ${_sanitizeText(description).length > 150 ? '${_sanitizeText(description).substr
       phone.replaceAll(RegExp(r'[^0-9+]'), '').trim();
 
   static void _showErrorSnackbar(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: Colors.red,
-      ),
-    );
+    Sonner.error(context, message);
   }
 }

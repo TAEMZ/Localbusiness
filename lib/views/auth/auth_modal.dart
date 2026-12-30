@@ -1,448 +1,679 @@
 import 'package:flutter/material.dart';
-import '../../services/auth_service.dart';
+import 'package:flutter/services.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:localbusiness/widgets/brand_mark.dart';
 import 'package:localbusiness/widgets/custom_text_field.dart';
-import 'package:google_sign_in/google_sign_in.dart';
-
-import 'package:flutter_spinkit/flutter_spinkit.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:localbusiness/widgets/sonner_toast.dart';
+import '../../services/auth_service.dart';
 
 class AuthModal extends StatefulWidget {
   final String role; // 'user' or 'owner'
+  final bool isBottomSheet;
 
-  const AuthModal({super.key, required this.role});
+  const AuthModal({
+    super.key,
+    required this.role,
+    this.isBottomSheet = false,
+  });
 
   @override
-  _AuthModalState createState() => _AuthModalState();
+  State<AuthModal> createState() => _AuthModalState();
 }
 
-class _AuthModalState extends State<AuthModal>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabController;
-  final TextEditingController _emailController = TextEditingController();
-  final TextEditingController _passwordController = TextEditingController();
+class _AuthModalState extends State<AuthModal> {
+  final _formKey = GlobalKey<FormState>();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _authService = AuthService();
+
+  bool _isLogin = true;
   bool _isLoading = false;
+  bool _isGoogleLoading = false;
   bool _isObscured = true;
-  final GlobalKey _scaffoldKey = GlobalKey();
-
-  void _toggleObscurity() {
-    setState(() {
-      _isObscured = !_isObscured;
-    });
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-  }
+  String? _errorMessage;
+  String? _infoMessage;
 
   @override
   void dispose() {
-    _tabController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
 
-  Future<void> _authenticate(bool isLogin) async {
-    final email = _emailController.text.trim();
-    final password = _passwordController.text.trim();
+  bool get _hasMinLength => _passwordController.text.length >= 8;
+  bool get _hasUppercase => _passwordController.text.contains(RegExp(r'[A-Z]'));
+  bool get _hasNumber => _passwordController.text.contains(RegExp(r'[0-9]'));
+  bool get _hasSpecial =>
+      _passwordController.text.contains(RegExp(r'[!@#$%^&*(),.?":{}|<>]'));
+  bool get _allPasswordRulesMet =>
+      _hasMinLength && _hasUppercase && _hasNumber && _hasSpecial;
 
-    if (email.isEmpty || password.isEmpty) {
-      _showTopSnackBar('Please fill in all fields');
+  void _setMode(bool isLogin) {
+    if (_isLogin == isLogin) return;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _isLogin = isLogin;
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+  }
+
+  Future<void> _authenticate() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+
+    final email = _emailController.text.trim();
+    final password = _passwordController.text;
+
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() => _errorMessage = 'Please enter a valid email address.');
       return;
     }
-    if (!isLogin) {
-      // Check all password requirements at once
-      final hasMinLength = password.length >= 8;
-      final hasUppercase = password.contains(RegExp(r'[A-Z]'));
-      final hasNumber = password.contains(RegExp(r'[0-9]'));
-      final hasSpecialChar =
-          password.contains(RegExp(r'[!@#$%^&*(),.?":{}|<>]'));
-
-      if (!hasMinLength || !hasUppercase || !hasNumber || !hasSpecialChar) {
-        _showTopSnackBar(
-          'Password must contain:\n'
-          '- 8+ characters\n'
-          '- 1 uppercase letter\n'
-          '- 1 number\n'
-          '- 1 special character (!@#\$%^&*)',
-        );
-        return;
-      }
+    if (password.isEmpty) {
+      setState(() => _errorMessage = 'Please enter your password.');
+      return;
+    }
+    if (!_isLogin && !_allPasswordRulesMet) {
+      setState(
+        () => _errorMessage =
+            'Please meet all password requirements before creating your account.',
+      );
+      return;
     }
 
     setState(() => _isLoading = true);
 
     try {
-      final authService = AuthService();
-      final user = isLogin
-          ? await authService.login(email, password)
-          : await authService.signUp(email, password, widget.role);
+      final user = _isLogin
+          ? await _authService.login(email, password)
+          : await _authService.signUp(email, password, widget.role);
 
+      if (!mounted) return;
       setState(() => _isLoading = false);
 
-      if (user != null) {
-        // Add role validation check
-        if (user.role != widget.role && user.role != 'admin') {
-          _showTopSnackBar('Access denied: Invalid role for this section');
-          return;
-        }
-
-        if (user.role == 'admin') {
-          Navigator.pop(context);
-          Navigator.pushReplacementNamed(context, '/admin_dashboard');
-        } else {
-          Navigator.pop(context);
-          Navigator.pushReplacementNamed(
-            context,
-            user.role == 'user' ? '/user_home' : '/owner_dashboard',
-          );
-        }
-      } else {
-        _showTopSnackBar('Authentication failed');
+      if (user == null) {
+        setState(
+          () => _errorMessage = 'Authentication failed. Please try again.',
+        );
+        return;
       }
+
+      if (user.role != widget.role && user.role != 'admin') {
+        await _authService.logout();
+        if (!mounted) return;
+        setState(
+          () => _errorMessage =
+              'This account belongs to the ${user.role == 'owner' ? 'business owner' : 'user'} section.',
+        );
+        return;
+      }
+
+      _routeForRole(user.role);
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.message;
+      });
     } catch (e) {
-      setState(() => _isLoading = false);
-      _showTopSnackBar('Error: ${e.toString()}');
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Something went wrong. Please try again.';
+      });
     }
   }
 
   Future<void> _resetPassword() async {
+    FocusScope.of(context).unfocus();
     final email = _emailController.text.trim();
-
-    if (email.isEmpty) {
-      _showTopSnackBar('Enter your email to reset password');
+    if (email.isEmpty || !email.contains('@')) {
+      setState(() {
+        _infoMessage = null;
+        _errorMessage = 'Enter your email address first to reset your password.';
+      });
       return;
     }
 
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+
     try {
-      await AuthService().resetPassword(email);
-      _showTopSnackBar('Password reset email sent');
+      await _authService.resetPassword(email);
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _infoMessage = 'Password reset link sent to $email.';
+      });
+      Sonner.success(
+        context,
+        'Reset link sent',
+        description: 'Check $email to reset your password.',
+      );
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.message;
+      });
     } catch (e) {
-      _showTopSnackBar('Error: $e');
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Unable to send reset email right now.';
+      });
     }
   }
 
   Future<void> _signInWithGoogle() async {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _isGoogleLoading = true;
+      _errorMessage = null;
+      _infoMessage = null;
+    });
+
     try {
-      setState(() => _isLoading = true);
+      final user = await _authService.signInWithGoogle(widget.role);
+      if (!mounted) return;
+      setState(() => _isGoogleLoading = false);
 
-      // First sign out from Google to clear any cached credentials
-      await GoogleSignIn().signOut();
-
-      // Then sign in with Google, forcing account selection
-      final user = await AuthService().signInWithGoogle(widget.role);
-
-      setState(() => _isLoading = false);
-
-      if (user != null) {
-        // Add strict role validation
-        if (user.role != widget.role && user.role != 'admin') {
-          _showTopSnackBar(
-              '❌ Access restricted to ${widget.role == 'user' ? 'regular users' : 'business owners'}');
-          // Force logout invalid user
-          return;
-        }
-
-        if (user.role == 'admin') {
-          Navigator.pushReplacementNamed(context, '/admin_dashboard');
-        } else {
-          Navigator.pushReplacementNamed(
-            context,
-            user.role == 'user' ? '/user_home' : '/owner_dashboard',
-          );
-        }
+      if (user == null) {
+        // User canceled the Google account picker
+        return;
       }
+
+      _routeForRole(user.role);
+    } on AuthException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isGoogleLoading = false;
+        _errorMessage = e.message;
+      });
     } catch (e) {
-      setState(() => _isLoading = false);
-      _showTopSnackBar('Google Sign-In failed: ${e.toString()}');
+      if (!mounted) return;
+      setState(() {
+        _isGoogleLoading = false;
+        _errorMessage = 'Google Sign-In failed. Please try again.';
+      });
     }
   }
 
-  void _navigateAfterSignIn() {
-    Navigator.pop(context);
-    Navigator.pushReplacementNamed(context, '/user_home');
-  }
-
-  void _showTopSnackBar(String message) {
-    final overlay = Overlay.of(context);
-    final overlayEntry = OverlayEntry(
-      builder: (context) => Positioned(
-        top: MediaQuery.of(context).viewInsets.top + 50,
-        left: 20,
-        right: 20,
-        child: Material(
-          color: const Color.fromARGB(0, 102, 100, 100),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-            decoration: BoxDecoration(
-              color: const Color.fromARGB(255, 62, 62, 62),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    // Insert the overlay entry
-    overlay.insert(overlayEntry);
-
-    // Remove the overlay entry after 3 seconds
-    Future.delayed(const Duration(seconds: 3), () {
-      overlayEntry.remove();
-    });
+  void _routeForRole(String role) {
+    final route = switch (role) {
+      'admin' => '/admin_dashboard',
+      'owner' => '/owner_dashboard',
+      _ => '/user_home',
+    };
+    Navigator.of(context).pushNamedAndRemoveUntil(route, (_) => false);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20),
-      elevation: 0,
-      child: Container(
-        width: MediaQuery.of(context).size.width * 0.9,
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.85),
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.2),
-              blurRadius: 20,
-              spreadRadius: 5,
-            ),
-          ],
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildTabBar(),
-              const SizedBox(height: 20),
-              _buildTabView(),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTabBar() {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final localization = AppLocalizations.of(context)!;
-    return Container(
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final systemBottom = MediaQuery.of(context).viewPadding.bottom;
+    final bottomPadding = bottomInset > systemBottom ? bottomInset : systemBottom;
+
+    final isOwner = widget.role == 'owner';
+    final busy = _isLoading || _isGoogleLoading;
+
+    final cardContent = Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        color: Colors.grey[200],
-      ),
-      child: TabBar(
-        controller: _tabController,
-        labelColor: Colors.blue,
-        unselectedLabelColor: Colors.grey,
-        tabs: [
-          Tab(text: localization.login),
-          Tab(text: localization.sign_up),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTabView() {
-    return SizedBox(
-      height: 450,
-      child: TabBarView(
-        controller: _tabController,
-        children: [
-          _buildAuthForm(isLogin: true),
-          _buildAuthForm(isLogin: false),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAuthForm({required bool isLogin}) {
-    final localization = AppLocalizations.of(context)!;
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          CustomTextField(
-              hintText: localization.email, controller: _emailController),
-          const SizedBox(height: 15),
-          CustomTextField(
-            hintText: "Password",
-            controller: _passwordController,
-            isObscureText: _isObscured,
-            suffixIcon: IconButton(
-              icon: Icon(
-                _isObscured ? Icons.visibility_off : Icons.visibility_sharp,
-                color: Colors.grey,
-              ),
-              onPressed: _toggleObscurity,
-            ),
-          ),
-          if (!isLogin)
-            Padding(
-              padding: const EdgeInsets.only(top: 8.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Password must contain:',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                  _buildPasswordRequirement(
-                    "8+ characters",
-                    _passwordController.text.length >= 8,
-                  ),
-                  _buildPasswordRequirement(
-                    "1 uppercase letter",
-                    _passwordController.text.contains(RegExp(r'[A-Z]')),
-                  ),
-                  _buildPasswordRequirement(
-                    "1 number",
-                    _passwordController.text.contains(RegExp(r'[0-9]')),
-                  ),
-                  _buildPasswordRequirement(
-                    "1 special character (!@#\$%^&*)",
-                    _passwordController.text
-                        .contains(RegExp(r'[!@#$%^&*(),.?":{}|<>]')),
-                  ),
-                ],
-              ),
-            ),
-          if (isLogin) _buildForgotPasswordButton(),
-          const SizedBox(height: 10),
-          _isLoading
-              ? const SpinKitWave(
-                  color: Color.fromARGB(255, 133, 128,
-                      128), // Or use Theme.of(context).colorScheme.primary
-                  size: 50.0,
-                )
-              : _buildAuthButton(isLogin),
-          const SizedBox(height: 15),
-          _buildSocialButtons(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPasswordRequirement(String text, bool isMet) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2.0),
-      child: Row(
-        children: [
-          Icon(
-            isMet ? Icons.check_circle : Icons.circle,
-            color: isMet ? Colors.green : Colors.grey,
-            size: 16,
-          ),
-          const SizedBox(width: 8),
-          Text(
-            text,
-            style: TextStyle(
-              color: isMet ? Colors.green : Colors.grey,
-              fontSize: 12,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildForgotPasswordButton() {
-    return Align(
-      alignment: Alignment.centerRight,
-      child: TextButton(
-        onPressed: _resetPassword,
-        child: const Text(
-          'Forgot Password?',
-          style: TextStyle(color: Colors.blue, fontSize: 14),
+        color: scheme.surface,
+        borderRadius: widget.isBottomSheet
+            ? const BorderRadius.vertical(top: Radius.circular(24))
+            : BorderRadius.circular(24),
+        border: Border.all(
+          color: scheme.outline,
+          width: 1,
         ),
       ),
-    );
-  }
-
-  Widget _buildAuthButton(bool isLogin) {
-    final localization = AppLocalizations.of(context)!;
-    return Material(
-      borderRadius: BorderRadius.circular(12),
-      color: Colors.black,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _authenticate(isLogin),
-        splashColor: Colors.blue.withOpacity(0.5),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 20),
-          alignment: Alignment.center,
-          child: _isLoading
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: SpinKitWave(
-                    color: Colors
-                        .black, // Or use Theme.of(context).colorScheme.primary
-                    size: 50.0,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          widget.isBottomSheet ? 12 : 20,
+          24,
+          28 + (widget.isBottomSheet ? bottomPadding : 0),
+        ),
+        child: AutofillGroup(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.isBottomSheet) ...[
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: scheme.outline,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
                   ),
-                )
-              : Text(
-                  isLogin ? localization.login : localization.sign_up,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    color: Colors.white,
+                  const SizedBox(height: 16),
+                ],
+
+                // Header
+                Row(
+                  children: [
+                    const BrandMark(size: 32),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _isLogin
+                                ? 'Sign In to Account'
+                                : (isOwner
+                                    ? 'Create Business Account'
+                                    : 'Create Account'),
+                            style: AppTypography.display(context, size: 22),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            isOwner
+                                ? 'Business Owner Access'
+                                : 'Customer Discovery Access',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      tooltip: 'Close',
+                      icon: Icon(
+                        Icons.close_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 22),
+
+                // Segmented Mode Switcher
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: scheme.outline),
+                  ),
+                  child: Row(
+                    children: [
+                      _SegmentButton(
+                        label: localization.login,
+                        selected: _isLogin,
+                        onTap: busy ? null : () => _setMode(true),
+                      ),
+                      _SegmentButton(
+                        label: localization.sign_up,
+                        selected: !_isLogin,
+                        onTap: busy ? null : () => _setMode(false),
+                      ),
+                    ],
                   ),
                 ),
+
+                const SizedBox(height: 20),
+
+                // Inline Error / Info Banner
+                if (_errorMessage != null) ...[
+                  _FeedbackBanner(
+                    message: _errorMessage!,
+                    isError: true,
+                  ),
+                  const SizedBox(height: 16),
+                ] else if (_infoMessage != null) ...[
+                  _FeedbackBanner(
+                    message: _infoMessage!,
+                    isError: false,
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                // Email Field
+                CustomTextField(
+                  labelText: localization.email,
+                  hintText: 'name@example.com',
+                  controller: _emailController,
+                  isEmailField: true,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.email],
+                  prefixIcon: const Icon(Icons.mail_outline_rounded, size: 20),
+                ),
+                const SizedBox(height: 14),
+
+                // Password Field
+                CustomTextField(
+                  labelText: 'Password',
+                  hintText: _isLogin
+                      ? 'Enter your password'
+                      : 'Create a strong password',
+                  controller: _passwordController,
+                  isObscureText: _isObscured,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: [
+                    _isLogin
+                        ? AutofillHints.password
+                        : AutofillHints.newPassword,
+                  ],
+                  prefixIcon: const Icon(Icons.lock_outline_rounded, size: 20),
+                  onChanged: (_) {
+                    if (!_isLogin) setState(() {});
+                  },
+                  onFieldSubmitted: (_) => _authenticate(),
+                  suffixIcon: IconButton(
+                    tooltip: _isObscured ? 'Show password' : 'Hide password',
+                    icon: Icon(
+                      _isObscured
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 20,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    onPressed: () => setState(() => _isObscured = !_isObscured),
+                  ),
+                ),
+
+                if (_isLogin) ...[
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: busy ? null : _resetPassword,
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: const Size(0, 36),
+                      ),
+                      child: const Text('Forgot password?'),
+                    ),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 12),
+                  _PasswordChecklist(
+                    hasMinLength: _hasMinLength,
+                    hasUppercase: _hasUppercase,
+                    hasNumber: _hasNumber,
+                    hasSpecial: _hasSpecial,
+                  ),
+                ],
+
+                const SizedBox(height: 20),
+
+                // Primary Submit Button
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    onPressed: busy ? null : _authenticate,
+                    child: _isLoading
+                        ? SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.3,
+                              color: scheme.onPrimary,
+                            ),
+                          )
+                        : Text(
+                            _isLogin
+                                ? localization.login
+                                : localization.sign_up,
+                          ),
+                  ),
+                ),
+
+                const SizedBox(height: 18),
+
+                // Divider
+                Row(
+                  children: [
+                    const Expanded(child: Divider()),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Text(
+                        localization.or_continue_with,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const Expanded(child: Divider()),
+                  ],
+                ),
+
+                const SizedBox(height: 16),
+
+                // Outlined Full-Width Google Button
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: OutlinedButton(
+                    onPressed: busy ? null : _signInWithGoogle,
+                    child: _isGoogleLoading
+                        ? SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: scheme.primary,
+                            ),
+                          )
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Image.asset(
+                                'assets/images/google.png',
+                                width: 20,
+                                height: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              const Text('Continue with Google'),
+                            ],
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (widget.isBottomSheet) {
+      return cardContent;
+    }
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: cardContent,
+      ),
+    );
+  }
+}
+
+class _SegmentButton extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  const _SegmentButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Expanded(
+      child: Material(
+        color: selected ? scheme.surface : Colors.transparent,
+        borderRadius: BorderRadius.circular(9),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(9),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+              border: selected ? Border.all(color: scheme.outline) : null,
+            ),
+            child: Text(
+              label,
+              style: textTheme.labelLarge?.copyWith(
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
         ),
       ),
     );
   }
+}
 
-  Widget _buildSocialButtons() {
-    final localization = AppLocalizations.of(context)!;
-    return Column(
+class _PasswordChecklist extends StatelessWidget {
+  final bool hasMinLength;
+  final bool hasUppercase;
+  final bool hasNumber;
+  final bool hasSpecial;
+
+  const _PasswordChecklist({
+    required this.hasMinLength,
+    required this.hasUppercase,
+    required this.hasNumber,
+    required this.hasSpecial,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outline),
+      ),
+      child: Wrap(
+        spacing: 14,
+        runSpacing: 6,
+        children: [
+          _RequirementItem(label: '8+ characters', met: hasMinLength),
+          _RequirementItem(label: '1 uppercase', met: hasUppercase),
+          _RequirementItem(label: '1 number', met: hasNumber),
+          _RequirementItem(label: '1 special char', met: hasSpecial),
+        ],
+      ),
+    );
+  }
+}
+
+class _RequirementItem extends StatelessWidget {
+  final String label;
+  final bool met;
+
+  const _RequirementItem({required this.label, required this.met});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = met ? scheme.primary : scheme.onSurfaceVariant;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          localization.or_continue_with,
-          style: const TextStyle(color: Colors.black, fontSize: 14),
+        Icon(
+          met ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
+          size: 15,
+          color: color,
         ),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 45,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _buildSocialButton(
-                icon: 'assets/images/google.png',
-                onPressed: _signInWithGoogle,
-              ),
-            ],
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: met ? FontWeight.w600 : FontWeight.w400,
+            color: color,
           ),
         ),
       ],
     );
   }
+}
 
-  Widget _buildSocialButton({
-    required String icon,
-    required VoidCallback onPressed,
-  }) {
+class _FeedbackBanner extends StatelessWidget {
+  final String message;
+  final bool isError;
+
+  const _FeedbackBanner({required this.message, required this.isError});
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = isError ? scheme.errorContainer : scheme.primaryContainer;
+    final fg = isError ? scheme.error : scheme.primary;
+
     return Container(
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        color: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: fg.withValues(alpha: 0.3)),
       ),
-      child: IconButton(
-        icon: Image.asset(icon),
-        onPressed: onPressed,
-        iconSize: 44,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
+            size: 18,
+            color: fg,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: fg,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -1,16 +1,19 @@
-import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:localbusiness/views/user/location_utils.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
-import 'package:localbusiness/widgets/reviews_dialog.dart';
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/services/analytics_tracker.dart';
+import 'package:localbusiness/services/moderation_service.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:localbusiness/views/auth/auth_modal.dart';
 import 'package:localbusiness/views/user/call_action.dart';
 import 'package:localbusiness/views/user/email_action.dart';
-import 'package:share_plus/share_plus.dart';
-import 'package:localbusiness/views/auth/auth_modal.dart';
+import 'package:localbusiness/views/user/location_utils.dart';
 import 'package:localbusiness/views/user/sharing_service.dart';
+import 'package:localbusiness/widgets/reviews_dialog.dart';
+import 'package:localbusiness/widgets/smart_image.dart';
+import 'package:localbusiness/widgets/sonner_toast.dart';
 
 class NearDetailsPage extends StatefulWidget {
   final Map<String, dynamic> businessData;
@@ -29,81 +32,95 @@ class NearDetailsPage extends StatefulWidget {
 }
 
 class _NearDetailsPageState extends State<NearDetailsPage> {
-  late GoogleMapController _mapController;
   LatLng? _userPosition;
-  late LatLng _businessPosition;
-  final Set<Polyline> _polylines = {};
+  LatLng? _businessPosition;
   bool _isLoading = false;
-  String _locationText = "Location";
+  String _locationText = 'Location unavailable';
   int _currentImageIndex = 0;
+  bool _reportedLocally = false;
 
   @override
   void initState() {
     super.initState();
-    _businessPosition = LatLng(
-      widget.businessData['location']['latitude'],
-      widget.businessData['location']['longitude'],
-    );
+    final location = widget.businessData['location'] as Map<String, dynamic>?;
+    final lat = (location?['latitude'] as num?)?.toDouble();
+    final lng = (location?['longitude'] as num?)?.toDouble();
+    if (lat != null && lng != null) {
+      _businessPosition = LatLng(lat, lng);
+      _loadLocationName();
+    }
     _getUserLocation();
-    _getUserLocationName();
+    AnalyticsTracker.trackView(widget.businessId);
   }
 
   Future<void> _getUserLocation() async {
     setState(() => _isLoading = true);
     try {
       final position = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+        ),
       );
-      if (mounted) {
-        setState(() {
-          _userPosition = LatLng(position.latitude, position.longitude);
-        });
-      }
+      if (!mounted) return;
+      setState(() => _userPosition = LatLng(position.latitude, position.longitude));
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error fetching user location: $e')),
-        );
-      }
+      debugPrint('Error fetching user location: $e');
     } finally {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
+  Future<void> _loadLocationName() async {
+    if (_businessPosition == null) return;
+    final name = await LocationUtils.getLocationName(
+      _businessPosition!.latitude,
+      _businessPosition!.longitude,
+    );
+    if (!mounted) return;
+    setState(() => _locationText = name);
+  }
+
   void _navigateToMap() {
-    if (_userPosition == null || _isLoading) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('Please wait while we fetch your location...')),
+    if (_businessPosition == null || _userPosition == null) {
+      Sonner.warning(
+        context,
+        'Location unavailable',
+        description: 'Your GPS coordinates are still loading.',
       );
       return;
     }
-
+    AnalyticsTracker.trackDirectionTap(widget.businessId);
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => _MapPage(
+        builder: (_) => _MapPage(
           userPosition: _userPosition!,
-          businessPosition: _businessPosition,
-          businessName: widget.businessData['name'],
+          businessPosition: _businessPosition!,
+          businessName: (widget.businessData['name'] ?? 'Directions').toString(),
         ),
       ),
     );
   }
 
-  Future<void> _getUserLocationName() async {
-    String name = await LocationUtils.getLocationName(
-        _businessPosition.latitude, _businessPosition.longitude);
-    setState(() => _locationText = name);
+  void _showAuthModal() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const AuthModal(role: 'user', isBottomSheet: true),
+    );
   }
 
-  void _showAuthModal() {
-    showDialog(
-      context: context,
-      builder: (context) => const AuthModal(role: 'user'),
-    );
+  bool _isAlreadyReported() {
+    if (_reportedLocally) return true;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return false;
+    final reporters = (widget.businessData['flaggedBy'] as List<dynamic>?)
+            ?.map((e) => e.toString())
+            .toSet() ??
+        <String>{};
+    return reporters.contains(uid);
   }
 
   Future<void> _flagBusiness() async {
@@ -112,423 +129,410 @@ class _NearDetailsPageState extends State<NearDetailsPage> {
       _showAuthModal();
       return;
     }
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(AppLocalizations.of(context)!.flag_business),
-        content: Text(AppLocalizations.of(context)!.flag_business_confirmation),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(AppLocalizations.of(context)!.flag),
-          ),
-        ],
-      ),
+    if (_isAlreadyReported()) {
+      Sonner.info(
+        context,
+        'Already reported',
+        description: 'This listing is already queued for moderation review.',
+      );
+      return;
+    }
+    final localization = AppLocalizations.of(context)!;
+    final confirmed = await Sonner.confirm(
+      context,
+      title: localization.flag_business,
+      message: localization.flag_business_confirmation,
+      confirmLabel: localization.flag,
+      cancelLabel: localization.cancel,
+      isDestructive: true,
     );
-
-    if (confirmed == true) {
-      try {
-        await FirebaseFirestore.instance
-            .collection('businesses')
-            .doc(widget.businessId)
-            .update({
-          'flags': FieldValue.increment(1),
-          'flaggedAt': FieldValue.serverTimestamp(),
-        });
-
-        await FirebaseFirestore.instance
-            .collection('users')
-            .doc(widget.creatorId)
-            .update({
-          'totalFlagsReceived': FieldValue.increment(1),
-        });
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Business flagged successfully!')),
-        );
-      } catch (e) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error flagging business: $e')),
-        );
-      }
+    if (!confirmed || !mounted) return;
+    final bizName = (widget.businessData['name'] ?? 'Listing').toString();
+    try {
+      final autoSuspended = await ModerationService.reportBusiness(
+        businessId: widget.businessId,
+        businessName: bizName,
+        creatorId: widget.creatorId,
+      );
+      if (!mounted) return;
+      setState(() => _reportedLocally = true);
+      Sonner.success(
+        context,
+        'Listing reported',
+        description: autoSuspended
+            ? 'Account reached threshold and was suspended pending review.'
+            : 'Administrators have been notified.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      Sonner.error(
+        context,
+        'Unable to report listing',
+        description: e.toString(),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final localization = AppLocalizations.of(context)!;
-    final user = FirebaseAuth.instance.currentUser;
-    final bool isGuest = user == null;
-    final List<String> imageUrls =
-        (widget.businessData['images'] as List<dynamic>?)?.cast<String>() ?? [];
+    final isGuest = FirebaseAuth.instance.currentUser == null;
+    final data = widget.businessData;
+    final imageUrls = (data['images'] as List<dynamic>?)?.cast<String>() ?? [];
+    final name = (data['name'] ?? 'Business Details').toString();
+    final phone = (data['phone'] ?? '').toString();
+    final email = (data['email'] ?? '').toString();
+    final category = (data['category'] ?? 'General').toString();
+    final description = (data['description'] ?? 'No description available.').toString();
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.businessData['name'] ?? 'Business Details'),
-        backgroundColor: Colors.blueAccent,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
+        title: Text(name),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, color: scheme.outline),
+        ),
+        actions: [
+          IconButton(
+            tooltip: _isAlreadyReported() ? 'Reported' : localization.flag,
+            icon: Icon(
+              _isAlreadyReported()
+                  ? Icons.flag_rounded
+                  : Icons.outlined_flag_rounded,
+              color: _isAlreadyReported()
+                  ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
+                  : scheme.onSurfaceVariant,
+            ),
+            onPressed: _flagBusiness,
+          ),
+        ],
       ),
-      body: SingleChildScrollView(
-          child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      body: ListView(
+        padding: EdgeInsets.fromLTRB(
+          0,
+          0,
+          0,
+          32 + MediaQuery.of(context).viewPadding.bottom,
+        ),
         children: [
-          // Image Carousel
-          if (imageUrls.isNotEmpty)
-            _ImageCarousel(
-              imageUrls: imageUrls,
-              currentIndex: _currentImageIndex,
-              onPageChanged: (index) {
-                setState(() => _currentImageIndex = index);
-              },
-            )
-          else
-            Container(
-              height: 200,
-              color: Colors.grey[300],
-              child: const Center(
-                child: Icon(Icons.image_not_supported, size: 100),
-              ),
-            ),
-
-          // Business Info Card
-          _buildBusinessInfoCard(),
-
-          // Description Section
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  localization.about,
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.blueAccent,
+          SizedBox(
+            height: 240,
+            child: imageUrls.isNotEmpty
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      PageView.builder(
+                        itemCount: imageUrls.length,
+                        onPageChanged: (i) =>
+                            setState(() => _currentImageIndex = i),
+                        itemBuilder: (_, i) => SmartImage(
+                          url: imageUrls[i],
+                          category: category,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      if (imageUrls.length > 1)
+                        Positioned(
+                          bottom: 12,
+                          left: 0,
+                          right: 0,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: List.generate(
+                              imageUrls.length,
+                              (i) => AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                margin: const EdgeInsets.symmetric(horizontal: 3),
+                                width: _currentImageIndex == i ? 18 : 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(99),
+                                  color: _currentImageIndex == i
+                                      ? Colors.white
+                                      : Colors.white.withValues(alpha: 0.5),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  )
+                : Container(
+                    color: scheme.surfaceContainerHighest,
+                    child: Icon(
+                      Icons.storefront_outlined,
+                      size: 56,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 150,
-                  child: SingleChildScrollView(
+          ),
+
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: scheme.outline),
+                    ),
                     child: Text(
-                      widget.businessData['description'] ??
-                          'No description available.',
-                      style: const TextStyle(fontSize: 16),
+                      category.toUpperCase(),
+                      style: textTheme.labelSmall?.copyWith(
+                        color: AppColors.accentOf(context),
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                      ),
                     ),
                   ),
                 ),
-              ],
-            ),
-          ),
-
-          const Divider(thickness: 1, height: 1),
-
-          // Business Details
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Details',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.blueAccent,
-                  ),
-                ),
                 const SizedBox(height: 10),
-                _buildDetailCard(
-                  localization.catagory,
-                  widget.businessData['category'] ?? 'No Category',
+                Text(
+                  name,
+                  style: AppTypography.display(context, size: 26),
                 ),
-                _buildDetailCard(
-                  localization.owners_name,
-                  widget.businessData['owner_name'] ?? 'No Owner Name',
-                ),
-                _buildDetailCard(
-                  localization.prince_range,
-                  widget.businessData['price_range'] ?? 'N/A',
-                ),
-                _buildDetailCard(
-                  localization.operating_days,
-                  widget.businessData['operating_days'] ?? 'N/A',
-                ),
-                _buildDetailCard(
-                  localization.opening_hrs,
-                  '${widget.businessData['opening_hours'] ?? 'N/A'} - ${widget.businessData['closing_hours'] ?? 'N/A'}',
-                ),
-                _buildDetailCard(
-                  localization.phone,
-                  widget.businessData['phone'] ?? 'N/A',
-                ),
-              ],
-            ),
-          ),
-
-          const Divider(thickness: 1, height: 1),
-
-          // Action Buttons
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Actions',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.blueAccent,
-                  ),
-                ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _buildActionButton(
-                      icon: Icons.call,
-                      label: localization.call,
-                      color: Colors.green,
-                      onPressed: isGuest
-                          ? _showAuthModal
-                          : () => CallAction.launchCaller(
-                              widget.businessData['phone'] ?? ''),
+                    Icon(
+                      Icons.location_on_outlined,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
                     ),
-                    _buildActionButton(
-                      icon: Icons.email,
-                      label: localization.email,
-                      color: Colors.blue,
-                      onPressed: isGuest
-                          ? _showAuthModal
-                          : () => EmailAction.launchEmail(
-                                toEmail: widget.businessData['email'] ?? '',
-                                subject:
-                                    'Regarding ${widget.businessData['name']}',
-                                body: 'Hello, I would like to inquire...',
-                              ),
-                    ),
-                    // In your DetailsPage widget's action button:
-                    _buildActionButton(
-                      icon: Icons.share,
-                      label: localization.share,
-                      color: Colors.blueAccent,
-                      onPressed: isGuest
-                          ? () => _showAuthModal()
-                          : () => ShareService.shareBusiness(
-                                name: widget.businessData['name'],
-                                description: widget.businessData['description'],
-                                phone: widget.businessData['phone'],
-                                category: widget.businessData['category'],
-                                context: context,
-                              ),
-                    ),
-                    _buildActionButton(
-                      icon: Icons.rate_review,
-                      label: localization.review,
-                      color: Colors.orange,
-                      onPressed: isGuest
-                          ? _showAuthModal
-                          : () => showDialog(
-                                context: context,
-                                builder: (context) =>
-                                    ReviewPage(businessId: widget.businessId),
-                              ),
-                    ),
-                    _buildActionButton(
-                      icon: Icons.flag,
-                      label: localization.flag,
-                      color: Colors.red,
-                      onPressed: isGuest ? _showAuthModal : _flagBusiness,
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _locationText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 16),
+
+                // Directions CTA
+                SizedBox(
+                  height: 50,
+                  child: ElevatedButton.icon(
+                    onPressed: _isLoading ? null : _navigateToMap,
+                    icon: const Icon(Icons.directions_outlined, size: 20),
+                    label: Text(
+                      _isLoading
+                          ? localization.fetching_Directions
+                          : localization.get_directions,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Action Row
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: isGuest
+                            ? _showAuthModal
+                            : () {
+                                AnalyticsTracker.trackCallTap(
+                                  widget.businessId,
+                                );
+                                CallAction.launchCaller(phone);
+                              },
+                        child: const Icon(Icons.call_outlined, size: 20),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: isGuest
+                            ? _showAuthModal
+                            : () => EmailAction.launchEmail(
+                                  toEmail: email,
+                                  subject: 'Regarding $name',
+                                  body: 'Hello, I would like to inquire...',
+                                ),
+                        child: const Icon(Icons.mail_outline_rounded, size: 20),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: isGuest
+                            ? _showAuthModal
+                            : () => ShareService.shareBusiness(
+                                  name: name,
+                                  description: description,
+                                  phone: phone,
+                                  category: category,
+                                  context: context,
+                                ),
+                        child: const Icon(Icons.share_outlined, size: 20),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: isGuest
+                            ? _showAuthModal
+                            : () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        ReviewPage(businessId: widget.businessId),
+                                  ),
+                                ),
+                        child: const Icon(Icons.rate_review_outlined, size: 20),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+
+                Text(
+                  localization.about,
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      description,
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        height: 1.55,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+
+                Text(
+                  'Information',
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Card(
+                  margin: EdgeInsets.zero,
+                  child: Column(
+                    children: [
+                      _DetailLine(
+                        icon: Icons.person_outline_rounded,
+                        label: localization.owners_name,
+                        value: (data['owner_name'] ?? 'N/A').toString(),
+                      ),
+                      const Divider(indent: 52),
+                      _DetailLine(
+                        icon: Icons.schedule_rounded,
+                        label: 'Hours',
+                        value:
+                            '${data['opening_hours'] ?? 'N/A'} – ${data['closing_hours'] ?? 'N/A'}',
+                      ),
+                      const Divider(indent: 52),
+                      _DetailLine(
+                        icon: Icons.calendar_today_outlined,
+                        label: localization.operating_days,
+                        value: (data['operating_days'] ?? 'N/A').toString(),
+                      ),
+                      const Divider(indent: 52),
+                      _DetailLine(
+                        icon: Icons.payments_outlined,
+                        label: localization.prince_range,
+                        value: (data['price_range'] ?? 'N/A').toString(),
+                      ),
+                      const Divider(indent: 52),
+                      _DetailLine(
+                        icon: Icons.phone_outlined,
+                        label: localization.phone,
+                        value: phone.isNotEmpty ? phone : 'N/A',
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
         ],
-      )),
-    );
-  }
-
-  Widget _buildBusinessInfoCard() {
-    final localization = AppLocalizations.of(context)!;
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-      elevation: 5,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.businessData['name'] ?? 'Unknown Business',
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              widget.businessData['category'] ?? 'No category',
-              style: const TextStyle(fontSize: 16, color: Colors.grey),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                const Icon(Icons.location_on, color: Colors.red),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _locationText,
-                    style: const TextStyle(fontSize: 14, color: Colors.grey),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            ElevatedButton.icon(
-              onPressed: _isLoading ? null : _navigateToMap,
-              icon: const Icon(Icons.directions),
-              label: _isLoading
-                  ? Text(localization.fetching_Directions)
-                  : Text(localization.get_directions),
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 12.0),
-                textStyle: TextStyle(
-                  fontSize: 16,
-                  fontWeight: _isLoading ? FontWeight.normal : FontWeight.bold,
-                ),
-                backgroundColor: _isLoading ? Colors.grey[300] : Colors.blue,
-                foregroundColor: _isLoading ? Colors.grey : Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12.0),
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
-    );
-  }
-
-  Widget _buildDetailCard(String title, String value) {
-    return Card(
-      elevation: 2,
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: ListTile(
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Colors.blueAccent,
-          ),
-        ),
-        subtitle: Text(value, style: const TextStyle(fontSize: 16)),
-      ),
-    );
-  }
-
-  Widget _buildActionButton({
-    required IconData icon,
-    required String label,
-    required Color color,
-    required VoidCallback onPressed,
-  }) {
-    return Column(
-      children: [
-        IconButton(
-          icon: Icon(icon, color: color, size: 32),
-          onPressed: onPressed,
-        ),
-        const SizedBox(height: 5),
-        Text(
-          label,
-          style: TextStyle(fontSize: 12, color: color),
-        ),
-      ],
     );
   }
 }
 
-class _ImageCarousel extends StatelessWidget {
-  final List<String> imageUrls;
-  final int currentIndex;
-  final Function(int) onPageChanged;
+class _DetailLine extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
 
-  const _ImageCarousel({
-    required this.imageUrls,
-    required this.currentIndex,
-    required this.onPageChanged,
+  const _DetailLine({
+    required this.icon,
+    required this.label,
+    required this.value,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        SizedBox(
-          height: 200,
-          child: PageView.builder(
-            itemCount: imageUrls.length,
-            onPageChanged: onPageChanged,
-            itemBuilder: (context, index) {
-              return Padding(
-                padding: const EdgeInsets.all(4.0),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12.0),
-                  child: Image.network(
-                    imageUrls[index],
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) {
-                      return Container(
-                        color: Colors.grey[300],
-                        child: const Icon(Icons.broken_image,
-                            size: 50, color: Colors.grey),
-                      );
-                    },
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 11.5,
                   ),
                 ),
-              );
-            },
-          ),
-        ),
-        if (imageUrls.length > 1)
-          Padding(
-            padding: const EdgeInsets.only(top: 8.0),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(
-                imageUrls.length,
-                (index) => Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 4.0),
-                  width: 8.0,
-                  height: 8.0,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: currentIndex == index
-                        ? Colors.blue
-                        : Colors.grey.withOpacity(0.5),
+                const SizedBox(height: 2),
+                Text(
+                  value,
+                  style: textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
+              ],
             ),
           ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -536,7 +540,7 @@ class _ImageCarousel extends StatelessWidget {
 class _MapPage extends StatelessWidget {
   final LatLng userPosition;
   final LatLng businessPosition;
-  final String? businessName;
+  final String businessName;
 
   const _MapPage({
     required this.userPosition,
@@ -546,14 +550,19 @@ class _MapPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: Text(businessName ?? 'Directions'),
+        title: Text(businessName),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, color: scheme.outline),
+        ),
       ),
       body: GoogleMap(
         initialCameraPosition: CameraPosition(
           target: userPosition,
-          zoom: 12,
+          zoom: 13,
         ),
         markers: {
           Marker(
@@ -570,10 +579,10 @@ class _MapPage extends StatelessWidget {
         polylines: {
           Polyline(
             polylineId: const PolylineId('route'),
-            color: Colors.blue,
-            width: 5,
+            color: scheme.primary,
+            width: 4,
             points: [userPosition, businessPosition],
-          )
+          ),
         },
       ),
     );

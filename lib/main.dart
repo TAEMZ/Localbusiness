@@ -5,7 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'package:provider/provider.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
 import 'firebase_options.dart';
 import 'views/admin/admin_dashboard.dart';
 import 'views/auth/splash_screen.dart';
@@ -14,8 +14,11 @@ import 'views/user/user_home_page.dart';
 import 'views/owner/owner_dashboard.dart';
 import 'widgets/theme_provider.dart';
 import 'widgets/locale_provider.dart';
+import 'widgets/app_preferences_provider.dart';
+import 'widgets/brand_mark.dart';
+import 'providers/business_provider.dart';
+import 'theme/app_theme.dart';
 import 'models/firebase_notifications.dart';
-import 'package:flutter_spinkit/flutter_spinkit.dart';
 import 'package:localbusiness/widgets/location_provider.dart';
 import 'package:flutter_gemini/flutter_gemini.dart';
 import 'consts.dart'; // ✅ Import Firebase Notifications
@@ -24,6 +27,12 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
+  );
+
+  // Enable persistent Firestore caching for instant reloads & offline resilience.
+  FirebaseFirestore.instance.settings = const Settings(
+    persistenceEnabled: true,
+    cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
   );
 
   // ✅ Initialize Firebase Notifications
@@ -35,7 +44,9 @@ void main() async {
       providers: [
         ChangeNotifierProvider(create: (_) => LocaleProvider()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
+        ChangeNotifierProvider(create: (_) => AppPreferencesProvider()),
         ChangeNotifierProvider(create: (_) => LocationProvider()),
+        ChangeNotifierProvider(create: (_) => BusinessProvider()),
       ],
       child: const MyApp(),
     ),
@@ -49,17 +60,12 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final localeProvider = Provider.of<LocaleProvider>(context);
     final themeProvider = Provider.of<ThemeProvider>(context);
-    final String businessId;
 
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Business Discovery',
-      theme: ThemeData(
-        primarySwatch: Colors.deepPurple,
-        brightness:
-            themeProvider.isDarkTheme ? Brightness.dark : Brightness.light,
-      ),
-      darkTheme: ThemeData.dark(),
+      title: 'LocalBusiness',
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
       themeMode: themeProvider.isDarkTheme ? ThemeMode.dark : ThemeMode.light,
       locale: localeProvider.locale,
       supportedLocales: const [
@@ -73,6 +79,7 @@ class MyApp extends StatelessWidget {
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
       ],
       home: const AuthWrapper(),
       routes: {
@@ -107,7 +114,12 @@ class _AuthWrapperState extends State<AuthWrapper> {
           .collection('users')
           .doc(user.uid)
           .get();
-      final role = userDoc['role'] ?? 'user';
+      final userData = userDoc.exists ? userDoc.data() : null;
+      if ((userData?['status'] ?? 'active') == 'banned') {
+        await FirebaseAuth.instance.signOut();
+        return const WelcomePage();
+      }
+      final role = userData?['role'] ?? 'user';
 
       if (role == 'admin') {
         return const AdminDashboard();
@@ -119,7 +131,7 @@ class _AuthWrapperState extends State<AuthWrapper> {
         );
       }
     } catch (e) {
-      print('AuthWrapper Error: $e');
+      debugPrint('AuthWrapper Error: $e');
       return const WelcomePage();
     }
   }
@@ -127,11 +139,14 @@ class _AuthWrapperState extends State<AuthWrapper> {
   @override
   void initState() {
     super.initState();
-    final locationProvider =
-        Provider.of<LocationProvider>(context, listen: false);
-    locationProvider.getLocation();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final locationProvider =
+          Provider.of<LocationProvider>(context, listen: false);
+      locationProvider.tryFetchLocation();
+    });
     FirebaseNotificationService.subscribeToTopic(
-        "business_updates"); // ✅ Auto-subscribe users
+        "business_updates");
   }
 
   @override
@@ -140,10 +155,23 @@ class _AuthWrapperState extends State<AuthWrapper> {
       future: determineStartPage(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return Center(
-            child: SpinKitWave(
-              size: 50.0,
-              color: Color.fromARGB(255, 133, 128, 128),
+          return Scaffold(
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const BrandMark(size: 48),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         }

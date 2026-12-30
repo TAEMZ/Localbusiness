@@ -1,56 +1,20 @@
 import 'package:flutter/material.dart';
-import 'package:localbusiness/widgets/locale_provider.dart';
-import 'package:lottie/lottie.dart';
-import 'auth_modal.dart';
-import '../user/user_home_page.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/services.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:localbusiness/widgets/brand_mark.dart';
+import 'package:localbusiness/widgets/fade_slide_in.dart';
+import 'package:localbusiness/widgets/locale_provider.dart';
+import 'package:localbusiness/widgets/theme_provider.dart';
 import 'package:provider/provider.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import '../user/user_home_page.dart';
+import 'auth_modal.dart';
 
-class WelcomePage extends StatefulWidget {
+class WelcomePage extends StatelessWidget {
   const WelcomePage({super.key});
 
-  @override
-  State<WelcomePage> createState() => _WelcomePageState();
-}
-
-class _WelcomePageState extends State<WelcomePage>
-    with TickerProviderStateMixin {
-  late AnimationController _animationController;
-
-  @override
-  void initState() {
-    super.initState();
-    // Initialize the animation controller
-    _animationController = AnimationController(
-      vsync: this,
-    );
-
-    // We'll set the duration after the animation is loaded
-  }
-
-  @override
-  void dispose() {
-    _animationController.dispose();
-    super.dispose();
-  }
-
-  void _navigateWithoutStoppingAnimation(BuildContext context, Widget page) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => page,
-        maintainState: true,
-        fullscreenDialog: true,
-      ),
-    );
-  }
-
-  String _getCurrentLanguageName(String? languageCode) {
+  String _getCurrentLanguageName(String languageCode) {
     switch (languageCode) {
-      case 'en':
-        return 'English';
       case 'am':
         return 'አማርኛ';
       case 'fr':
@@ -64,256 +28,297 @@ class _WelcomePageState extends State<WelcomePage>
     }
   }
 
+  void _openAuth(BuildContext context, String role) {
+    HapticFeedback.selectionClick();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => AuthModal(role: role, isBottomSheet: true),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final localeProvider = Provider.of<LocaleProvider>(context);
+    final themeProvider = Provider.of<ThemeProvider>(context, listen: false);
     final localization = AppLocalizations.of(context)!;
 
     return Scaffold(
+      backgroundColor: const Color(0xFF141413),
       body: Stack(
+        fit: StackFit.expand,
         children: [
-          // Lottie Animation Background
-          Positioned.fill(
-            child: IgnorePointer(
-              ignoring: true,
-              child: Lottie.asset(
-                'assets/animations/mapanimation.json',
-                fit: BoxFit.cover,
-                alignment: const Alignment(-3, 0),
-                controller: _animationController,
-                onLoaded: (composition) {
-                  _animationController
-                    ..duration = composition.duration
-                    ..repeat();
-                },
-                errorBuilder: (context, error, stackTrace) {
-                  return const Center(
-                    child: Text(
-                      'Failed to load animation',
-                      style: TextStyle(color: Colors.white, fontSize: 18),
-                    ),
-                  );
-                },
+          // Full-bleed atmospheric hospitality photograph
+          Image.asset(
+            'assets/images/welcome_hero.png',
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) =>
+                const ColoredBox(color: Color(0xFF141413)),
+          ),
+
+          // Editorial cinematic scrim for razor-sharp contrast
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.36, 0.68, 1.0],
+                colors: [
+                  Colors.black.withValues(alpha: 0.55),
+                  Colors.black.withValues(alpha: 0.25),
+                  const Color(0xFF141413).withValues(alpha: 0.86),
+                  const Color(0xFF141413),
+                ],
               ),
             ),
           ),
 
-          // Main Content with SafeArea
           SafeArea(
-            child: Stack(
-              children: [
-                // Center content
-                SizedBox(
-                  height: MediaQuery.of(context).size.height,
-                  child: SingleChildScrollView(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          const SizedBox(height: 140),
-                          Text(
-                            '"Get connected discover yourselves"',
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.parisienne(
-                              fontSize: 36,
-                              color: const Color(0xFFF5E9D9),
-                              shadows: [
-                                const Shadow(
-                                  blurRadius: 8.0,
-                                  color: Color.fromARGB(150, 100, 80, 60),
-                                  offset: Offset(3.0, 3.0),
-                                ),
-                              ],
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                22,
+                14,
+                22,
+                20 + MediaQuery.of(context).viewPadding.bottom * 0.2,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Top Header
+                  FadeSlideIn(
+                    offsetY: -8,
+                    child: Row(
+                      children: [
+                        const BrandWordmark(
+                          markSize: 28,
+                          fontSize: 19,
+                          color: Color(0xFFF4F1EC),
+                          accentColor: Color(0xFFD4955F),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          tooltip: isDark ? 'Light mode' : 'Dark mode',
+                          style: IconButton.styleFrom(
+                            backgroundColor:
+                                Colors.white.withValues(alpha: 0.14),
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(38, 38),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.22),
                             ),
                           ),
-                          const SizedBox(height: 55),
-                          _buildButton(
-                            context,
-                            icon: Icons.business,
-                            label: localization.manage_your_business,
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              _navigateWithoutStoppingAnimation(
-                                context,
-                                const AuthModal(role: 'owner'),
-                              );
-                            },
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            themeProvider.toggleTheme();
+                          },
+                          icon: Icon(
+                            isDark
+                                ? Icons.light_mode_outlined
+                                : Icons.dark_mode_outlined,
+                            size: 18,
                           ),
-                          const SizedBox(height: 20),
-                          _buildButton(
-                            context,
-                            icon: Icons.search,
-                            label: localization.discover_businesses,
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              _navigateWithoutStoppingAnimation(
-                                context,
-                                const AuthModal(role: 'user'),
-                              );
-                            },
+                        ),
+                        const SizedBox(width: 8),
+                        _LanguagePill(
+                          label: _getCurrentLanguageName(
+                            localeProvider.locale.languageCode,
                           ),
-                          const SizedBox(height: 30),
-                          TextButton(
-                            onPressed: () {
-                              _navigateWithoutStoppingAnimation(
-                                context,
-                                const UserHomePage(
-                                  isGuest: true,
-                                  businessId: '',
-                                ),
-                              );
-                            },
-                            child: Text(
-                              localization.continue_as_guest,
-                              style: GoogleFonts.playfairDisplay(
-                                fontSize: 17,
-                                fontWeight: FontWeight.bold,
-                                color: const Color.fromARGB(255, 190, 148, 190),
-                                fontStyle: FontStyle.italic,
-                                shadows: [
-                                  const Shadow(
-                                    blurRadius: 10.0,
-                                    color: Color.fromARGB(255, 70, 72, 72),
-                                    offset: Offset(2.0, 2.0),
-                                  ),
-                                ],
+                          onSelected: (code) {
+                            localeProvider.setLocale(Locale(code));
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const Spacer(),
+
+                  // Hero Editorial Copy
+                  FadeSlideIn(
+                    delayMs: 80,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'ADDIS ABABA · DIRECTORY',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.8,
+                            color: Color(0xFFD4955F),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Discover Addis,\ncurated for you.',
+                          style: AppTypography.display(
+                            context,
+                            size: 40,
+                            weight: FontWeight.w700,
+                            color: const Color(0xFFF4F1EC),
+                            height: 1.06,
+                            letterSpacing: -0.9,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Specialty roasteries, neighborhood dining, studios, and trusted local services — all in one refined guide.',
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: Color(0xFFD6D3D1),
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+
+                  // Primary Discover CTA (Warm Ivory)
+                  FadeSlideIn(
+                    delayMs: 150,
+                    child: SizedBox(
+                      height: 54,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFF4F1EC),
+                          foregroundColor: const Color(0xFF141413),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () => _openAuth(context, 'user'),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              localization.discover_businesses,
+                              style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            const Icon(Icons.arrow_forward_rounded, size: 18),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 12),
 
-                // Language dropdown at top right (moved to be last in Stack)
-                Positioned(
-                  top: 0,
-                  right: 0,
-                  child: Material(
-                    color: Colors.transparent,
-                    child: Padding(
-                      padding: const EdgeInsets.all(8.0),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _getCurrentLanguageName(
-                                localeProvider.locale?.languageCode),
-                            style: GoogleFonts.playfairDisplay(
-                              color: Colors.white,
-                              fontSize: 14,
-                            ),
+                  // Secondary Owner Portal CTA
+                  FadeSlideIn(
+                    delayMs: 210,
+                    child: SizedBox(
+                      height: 52,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: Colors.white.withValues(alpha: 0.08),
+                          foregroundColor: const Color(0xFFF4F1EC),
+                          side: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.28),
                           ),
-                          const SizedBox(width: 8),
-                          _buildLanguageDropdown(context),
-                        ],
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: () => _openAuth(context, 'owner'),
+                        icon: const Icon(Icons.storefront_outlined, size: 18),
+                        label: Text(
+                          localization.manage_your_business,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 14),
+
+                  FadeSlideIn(
+                    delayMs: 260,
+                    child: Center(
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFFD6D3D1),
+                        ),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const UserHomePage(
+                                isGuest: true,
+                                businessId: '',
+                              ),
+                            ),
+                          );
+                        },
+                        child: Text(
+                          localization.continue_as_guest,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            decoration: TextDecoration.underline,
+                            decorationColor: Color(0x80D6D3D1),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
       ),
     );
   }
+}
 
-  Widget _buildLanguageDropdown(BuildContext context) {
-    final localeProvider = Provider.of<LocaleProvider>(context, listen: false);
+class _LanguagePill extends StatelessWidget {
+  final String label;
+  final ValueChanged<String> onSelected;
 
-    return Material(
-      color: Colors.transparent,
-      child: PopupMenuButton<String>(
-        icon: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.black.withOpacity(0.3),
-          ),
-          child: const Icon(Icons.language, color: Colors.white, size: 24),
-        ),
-        tooltip: 'Change Language',
-        position: PopupMenuPosition.under,
-        onSelected: (String languageCode) {
-          localeProvider.setLocale(Locale(languageCode));
-        },
-        itemBuilder: (BuildContext context) {
-          return [
-            const PopupMenuItem<String>(
-              value: 'en',
-              child: Text('English'),
-            ),
-            const PopupMenuItem<String>(
-              value: 'am',
-              child: Text('አማርኛ'),
-            ),
-            const PopupMenuItem<String>(
-              value: 'fr',
-              child: Text('ትግርኛ'),
-            ),
-            const PopupMenuItem<String>(
-              value: 'es',
-              child: Text('ወላይትኛ'),
-            ),
-            const PopupMenuItem<String>(
-              value: 'nl',
-              child: Text('ኦሮምኛ'),
-            ),
-          ];
-        },
-      ),
-    );
-  }
+  const _LanguagePill({required this.label, required this.onSelected});
 
-  Widget _buildButton(BuildContext context,
-      {required IconData icon,
-      required String label,
-      required VoidCallback onPressed}) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.white.withOpacity(0.15), // More subtle
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 24),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(40), // More rounded
-            side: BorderSide(
-              color: Colors.white.withOpacity(0.5), // Lighter border
-              width: 1.5,
-            ),
-          ),
-          elevation: 8,
-          shadowColor: Colors.purple[100]!.withOpacity(0.3),
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: 'Change language',
+      position: PopupMenuPosition.under,
+      onSelected: onSelected,
+      itemBuilder: (_) => const [
+        PopupMenuItem<String>(value: 'en', child: Text('English')),
+        PopupMenuItem<String>(value: 'am', child: Text('አማርኛ')),
+        PopupMenuItem<String>(value: 'fr', child: Text('ትግርኛ')),
+        PopupMenuItem<String>(value: 'es', child: Text('ወላይትኛ')),
+        PopupMenuItem<String>(value: 'nl', child: Text('ኦሮምኛ')),
+      ],
+      child: Container(
+        height: 38,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
         ),
         child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 24),
-            const SizedBox(width: 10),
+            const Icon(Icons.language_rounded, size: 16, color: Colors.white),
+            const SizedBox(width: 6),
             Text(
               label,
-              style: GoogleFonts.playfairDisplay(
-                fontSize: 20, // Slightly larger for better readability
-                fontWeight: FontWeight
-                    .w600, // Semi-bold (Playfair doesn't have bold italic)
-                fontStyle: FontStyle
-                    .italic, // This gives us the elegant italic variant
-                color: const Color.fromARGB(
-                    255, 54, 53, 53), // Maintain your original text color
-                letterSpacing: 0.5, // Slight letter spacing for elegance
-                shadows: const [
-                  Shadow(
-                    blurRadius: 4.0, // More subtle shadow
-                    color: Color.fromARGB(
-                        148, 153, 140, 140), // Softer shadow color
-                    offset: Offset(1.5, 1.5),
-                  ),
-                ],
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ],

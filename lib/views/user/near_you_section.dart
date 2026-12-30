@@ -1,330 +1,296 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/providers/business_provider.dart';
+import 'package:localbusiness/utils/distance_utils.dart';
+import 'package:localbusiness/views/user/details_page.dart';
+import 'package:localbusiness/widgets/location_provider.dart';
+import 'package:localbusiness/widgets/smart_image.dart';
+import 'package:provider/provider.dart';
 import 'package:shimmer/shimmer.dart';
-import 'package:localbusiness/views/user/near_details_page.dart';
-import 'dart:async';
 
-class NearYouSection extends StatefulWidget {
+class NearYouSection extends StatelessWidget {
   final String businessId;
   const NearYouSection({super.key, required this.businessId});
 
-  @override
-  State<NearYouSection> createState() => _NearYouSectionState();
-}
-
-class _NearYouSectionState extends State<NearYouSection> {
-  late Future<List<Map<String, dynamic>>> _nearbyBusinesses;
-  final ScrollController _scrollController = ScrollController();
-  Timer? _autoScrollTimer;
-  bool _isUserScrolling = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _nearbyBusinesses = _getNearbyBusinesses();
-    _startAutoScroll();
-  }
-
-  @override
-  void dispose() {
-    _autoScrollTimer?.cancel();
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  void _startAutoScroll() {
-    _autoScrollTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
-      if (!_scrollController.hasClients || _isUserScrolling) return;
-
-      final maxScroll = _scrollController.position.maxScrollExtent;
-      final currentScroll = _scrollController.position.pixels;
-
-      _scrollController.animateTo(
-        currentScroll >= maxScroll ? 0 : currentScroll + 150,
-        duration: const Duration(seconds: 2),
-        curve: Curves.easeInOut,
-      );
-    });
-  }
-
-  void _onScrollStart() {
-    _isUserScrolling = true;
-    _autoScrollTimer?.cancel();
-  }
-
-  void _onScrollEnd() {
-    _isUserScrolling = false;
-    _startAutoScroll();
-  }
-
-  Future<Position> _getUserLocation() async {
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) {
-      bool enableService = await showDialog(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Location Services Disabled'),
-          content:
-              const Text('Enable location services to see nearby businesses.'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel')),
-            TextButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Enable')),
-          ],
-        ),
-      );
-
-      if (enableService == true) {
-        await Geolocator.openLocationSettings();
-        serviceEnabled = await Geolocator.isLocationServiceEnabled();
-        if (!serviceEnabled)
-          throw Exception('Location services are still disabled.');
-      } else {
-        throw Exception('Location services are required.');
-      }
+  Future<void> _enableLocation(BuildContext context) async {
+    final locationProvider =
+        Provider.of<LocationProvider>(context, listen: false);
+    final enabled = await Geolocator.isLocationServiceEnabled();
+    if (!enabled) {
+      await Geolocator.openLocationSettings();
+      return;
     }
-
-    LocationPermission permission = await Geolocator.checkPermission();
+    var permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied)
-        throw Exception('Location permission denied.');
+    } else if (permission == LocationPermission.deniedForever) {
+      await Geolocator.openAppSettings();
+      return;
     }
-
-    if (permission == LocationPermission.deniedForever) {
-      bool openSettings = await showDialog(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Permission Required'),
-          content: const Text(
-              'Location permissions are permanently denied. Open settings to enable.'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel')),
-            TextButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Open Settings')),
-          ],
-        ),
-      );
-
-      if (openSettings == true) {
-        await Geolocator.openAppSettings();
-        permission = await Geolocator.checkPermission();
-        if (permission != LocationPermission.always &&
-            permission != LocationPermission.whileInUse) {
-          throw Exception('Location permission still denied.');
-        }
-      } else {
-        throw Exception('Location permission required.');
-      }
-    }
-
-    return await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high);
+    await locationProvider.tryFetchLocation();
   }
 
-  Future<List<Map<String, dynamic>>> _getNearbyBusinesses() async {
-    try {
-      final userLocation = await _getUserLocation();
-      final snapshot =
-          await FirebaseFirestore.instance.collection('businesses').get();
+  Widget _buildShimmerLoader(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final base = isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
+    final highlight = isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9);
 
-      List<Map<String, dynamic>> businesses = [];
-
-      for (var doc in snapshot.docs) {
-        final data = doc.data();
-        final location = data['location'] as Map<String, dynamic>?;
-
-        if (location == null) continue;
-
-        final double businessLat = location['latitude'] ?? 0.0;
-        final double businessLng = location['longitude'] ?? 0.0;
-
-        final double distance = Geolocator.distanceBetween(
-          userLocation.latitude,
-          userLocation.longitude,
-          businessLat,
-          businessLng,
-        );
-
-        businesses.add({
-          'id': doc.id,
-          ...data,
-          'distance': distance,
-        });
-      }
-
-      businesses.sort((a, b) => a['distance'].compareTo(b['distance']));
-      return businesses.where((b) => b['distance'] <= 5000).toList();
-    } catch (e) {
-      debugPrint('Error fetching businesses: $e');
-      return [];
-    }
-  }
-
-  Widget _buildShimmerLoader() {
     return SizedBox(
-      height: 200,
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount: 10,
-        itemBuilder: (context, index) {
-          return Shimmer.fromColors(
-            baseColor: Colors.grey[300]!,
-            highlightColor: Colors.grey[100]!,
-            child: Card(
-              margin: const EdgeInsets.all(8.0),
-              elevation: 3.0,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12.0)),
-              child: SizedBox(
-                width: 150,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(height: 100, width: 150, color: Colors.grey[300]),
-                    const Padding(
-                      padding: EdgeInsets.all(8.0),
-                      child: Text('Loading...', style: TextStyle(fontSize: 14)),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 8.0),
-                      child: Text('...', style: TextStyle(fontSize: 12)),
-                    ),
-                  ],
-                ),
-              ),
+      height: 212,
+      child: Shimmer.fromColors(
+        baseColor: base,
+        highlightColor: highlight,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: 3,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (_, __) => Container(
+            width: 184,
+            decoration: BoxDecoration(
+              color: base,
+              borderRadius: BorderRadius.circular(16),
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification is ScrollStartNotification) _onScrollStart();
-        if (notification is ScrollEndNotification) _onScrollEnd();
-        return true;
-      },
-      child: FutureBuilder<List<Map<String, dynamic>>>(
-        future: _nearbyBusinesses,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting)
-            return _buildShimmerLoader();
-          if (snapshot.hasError ||
-              snapshot.data == null ||
-              snapshot.data!.isEmpty) {
-            return const Center(
-                child: Text('No businesses found nearby.',
-                    style: TextStyle(color: Colors.grey)));
-          }
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final provider = Provider.of<BusinessProvider>(context);
+    final locationProvider = Provider.of<LocationProvider>(context);
 
-          final businesses = snapshot.data!;
-          return SizedBox(
-            height: 200,
-            child: ListView.builder(
-              controller: _scrollController,
-              scrollDirection: Axis.horizontal,
-              itemCount: businesses.length,
-              itemBuilder: (context, index) {
-                final business = businesses[index];
-                final List<String> imageUrls =
-                    (business['images'] as List<dynamic>?)?.cast<String>() ??
-                        [];
+    if (provider.isLoadingBusinesses && provider.businesses.isEmpty) {
+      return _buildShimmerLoader(context);
+    }
 
-                return Card(
-                  margin: const EdgeInsets.all(8.0),
-                  elevation: 3.0,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12.0)),
-                  child: InkWell(
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => NearDetailsPage(
-                            businessData: business,
-                            businessId: business['id'],
-                            creatorId: business['creatorId'] ?? '',
-                          ),
-                        ),
-                      );
-                    },
-                    child: SizedBox(
-                      width: 150,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (imageUrls.isNotEmpty)
-                            SizedBox(
-                              height: 100,
-                              child: PageView.builder(
-                                itemCount: imageUrls.length,
-                                itemBuilder: (context, imgIndex) {
-                                  return ClipRRect(
-                                    borderRadius: const BorderRadius.vertical(
-                                        top: Radius.circular(12.0)),
-                                    child: CachedNetworkImage(
-                                      imageUrl: imageUrls[imgIndex],
-                                      fit: BoxFit.cover,
-                                      placeholder: (context, url) => Container(
-                                          color: Colors.grey[300],
-                                          child: const Icon(Icons.image,
-                                              size: 50)),
-                                      errorWidget: (context, url, error) =>
-                                          Container(
-                                              color: Colors.grey[300],
-                                              child: const Icon(
-                                                  Icons.broken_image,
-                                                  size: 50)),
-                                    ),
-                                  );
-                                },
-                              ),
-                            )
-                          else
-                            Container(
-                                height: 100,
-                                color: Colors.grey[300],
-                                child: const Icon(Icons.image, size: 50)),
-                          Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: Text(
-                              business['name'] ?? 'Unknown',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 14, fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                          Padding(
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 8.0),
-                            child: Text(
-                              "${(business['distance'] / 1000).toStringAsFixed(1)} km away",
-                              style: const TextStyle(
-                                  fontSize: 12, color: Colors.grey),
-                            ),
-                          ),
-                        ],
+    final userPos = locationProvider.currentPosition;
+    if (userPos == null) {
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(
+                Icons.location_off_outlined,
+                color: scheme.onSurfaceVariant,
+                size: 24,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Location off',
+                      style: textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
+                    Text(
+                      'Turn on GPS to sort businesses within 5 km.',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 38),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+                onPressed: () => _enableLocation(context),
+                child: const Text('Enable'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final nearby = provider.nearbyBusinesses(userPos, maxMeters: 5000);
+    if (nearby.isEmpty) {
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Row(
+            children: [
+              Icon(
+                Icons.location_searching_rounded,
+                color: scheme.onSurfaceVariant,
+                size: 20,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'No listings within 5 km right now. Explore all listings below.',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
-                );
-              },
-            ),
-          );
-        },
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 214,
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: nearby.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (context, index) {
+            final business = nearby[index];
+            final id = business['id'] as String;
+            final imageUrls =
+                (business['images'] as List<dynamic>?)?.cast<String>() ?? [];
+            final category = (business['category'] ?? '').toString();
+            final distMeters = (business['distance'] as num?)?.toDouble() ?? 0.0;
+            final distanceLabel = DistanceUtils.compactLabel(
+              distMeters,
+              AppLocalizations.of(context)!,
+            );
+            final avg = provider.averageRatingForBusiness(id);
+            final count = provider.reviewCountForBusiness(id);
+
+            return SizedBox(
+              width: 196,
+              child: Card(
+                key: ValueKey('near-$id'),
+                margin: EdgeInsets.zero,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => DetailsPage(
+                          businessId: id,
+                          creatorId: (business['creatorId'] ?? '').toString(),
+                        ),
+                      ),
+                    );
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        height: 118,
+                        width: double.infinity,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            SmartImage(
+                              url: imageUrls.isNotEmpty ? imageUrls.first : '',
+                              category: category,
+                            ),
+                            Positioned(
+                              left: 8,
+                              bottom: 8,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.70),
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  distanceLabel,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (count > 0)
+                              Positioned(
+                                right: 8,
+                                bottom: 8,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.70),
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.star_rounded,
+                                        size: 12,
+                                        color: Color(0xFFF59E0B),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Text(
+                                        avg.toStringAsFixed(1),
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (business['name'] ?? 'Unknown').toString(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              category.isNotEmpty
+                                  ? category
+                                  : (business['city'] ?? 'Local Business')
+                                      .toString(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

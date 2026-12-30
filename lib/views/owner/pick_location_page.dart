@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:permission_handler/permission_handler.dart';
-import 'package:geolocator/geolocator.dart';
-import 'dart:convert';
-import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart' show rootBundle;
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
-import 'package:flutter_spinkit/flutter_spinkit.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:localbusiness/utils/map_pin_builder.dart';
+import 'package:localbusiness/views/user/location_utils.dart';
+import 'package:localbusiness/widgets/location_provider.dart';
+import 'package:provider/provider.dart';
 
 class PickLocationPage extends StatefulWidget {
   final LatLng? initialLocation;
@@ -14,112 +15,118 @@ class PickLocationPage extends StatefulWidget {
   const PickLocationPage({super.key, this.initialLocation});
 
   @override
-  _PickLocationPageState createState() => _PickLocationPageState();
+  State<PickLocationPage> createState() => _PickLocationPageState();
 }
 
 class _PickLocationPageState extends State<PickLocationPage> {
+  // Addis Ababa fallback used only if GPS permission/service is unavailable.
+  static const _addisFallback = LatLng(9.0054, 38.7636);
+
   LatLng? _selectedLocation;
   GoogleMapController? _mapController;
-  String? _selectedLocationAddress;
-  final Set<Marker> _markers = {};
+  String _selectedAddress = 'Tap anywhere on the map to pin location';
+  String? _mapStyle;
+  BitmapDescriptor? _pinIcon;
+  bool _locating = false;
 
   @override
   void initState() {
     super.initState();
+    _loadAssets();
     _initializeLocation();
   }
 
+  Future<void> _loadAssets() async {
+    try {
+      final results = await Future.wait([
+        rootBundle.loadString('assets/map_style.json').catchError((_) => ''),
+        MapPinBuilder.destinationPin(selected: true),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        final style = (results[0] as String).trim();
+        _mapStyle = style.isNotEmpty ? style : null;
+        _pinIcon = results[1] as BitmapDescriptor;
+      });
+    } catch (_) {}
+  }
+
+  Future<LatLng?> _fetchUserGps({bool requestIfDenied = true}) async {
+    final lp = Provider.of<LocationProvider>(context, listen: false);
+    if (lp.currentPosition != null && !requestIfDenied) {
+      return LatLng(
+        lp.currentPosition!.latitude,
+        lp.currentPosition!.longitude,
+      );
+    }
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return null;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestIfDenied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse) {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings:
+              const LocationSettings(accuracy: LocationAccuracy.high),
+        );
+        return LatLng(pos.latitude, pos.longitude);
+      }
+    } catch (_) {}
+    if (lp.currentPosition != null) {
+      return LatLng(
+        lp.currentPosition!.latitude,
+        lp.currentPosition!.longitude,
+      );
+    }
+    return null;
+  }
+
   Future<void> _initializeLocation() async {
-    await _checkPermissions(Permission.location, context);
-    if (!mounted) return; // Check if widget is still mounted
+    LatLng start;
     if (widget.initialLocation != null) {
-      if (!mounted) return; // Check again before calling setState
-      setState(() {
-        _selectedLocation = widget.initialLocation!;
-        _addMarker(_selectedLocation!);
-      });
+      start = widget.initialLocation!;
     } else {
-      LatLng currentLocation = await _getCurrentLocation();
-      if (!mounted) return; // Check again before calling setState
-      setState(() {
-        _selectedLocation = currentLocation;
-        _addMarker(currentLocation);
-      });
+      final gps = await _fetchUserGps();
+      start = gps ?? _addisFallback;
     }
-    if (_selectedLocation != null) {
-      _updateAddress(_selectedLocation!);
-    }
+
+    if (!mounted) return;
+    setState(() => _selectedLocation = start);
+    _updateAddress(start);
   }
 
-  Future<void> _checkPermissions(
-      Permission permission, BuildContext context) async {
-    if (!await Permission.location.serviceStatus.isEnabled) {
-      await Permission.location.request();
-    }
-
-    if (await Permission.location.isPermanentlyDenied) {
-      await openAppSettings();
-      return;
-    }
-  }
-
-  Future<LatLng> _getCurrentLocation() async {
-    Position position = await Geolocator.getCurrentPosition();
-    return LatLng(position.latitude, position.longitude);
+  Future<void> _recenterOnUser() async {
+    setState(() => _locating = true);
+    final gps = await _fetchUserGps();
+    if (!mounted) return;
+    setState(() => _locating = false);
+    if (gps == null) return;
+    setState(() => _selectedLocation = gps);
+    _mapController?.animateCamera(
+      CameraUpdate.newCameraPosition(CameraPosition(target: gps, zoom: 16)),
+    );
+    _updateAddress(gps);
   }
 
   Future<void> _updateAddress(LatLng location) async {
+    setState(() => _selectedAddress = 'Resolving address...');
     try {
-      String address = await _getAddress(location);
-      if (!mounted) return; // Ensure the widget is still in the tree
-      setState(() {
-        _selectedLocationAddress = address;
-      });
-    } catch (e) {
-      if (!mounted) return; // Ensure the widget is still in the tree
-      setState(() {
-        _selectedLocationAddress = 'Unable to fetch address';
-      });
-    }
-  }
-
-  Future<String> _getAddress(LatLng location) async {
-    final url =
-        'https://maps.googleapis.com/maps/api/geocode/json?latlng=${location.latitude},${location.longitude}&key=YOUR_GOOGLE_MAPS_API_KEY';
-    final response = await http.get(Uri.parse(url));
-
-    if (response.statusCode == 200) {
-      final data = jsonDecode(response.body);
-      return data['results'][0]['formatted_address'];
-    } else {
-      throw Exception('Failed to fetch address');
-    }
-  }
-
-  void _onMapCreated(GoogleMapController controller) async {
-    _mapController = controller;
-    await _setMapStyle();
-    if (_selectedLocation != null) {
-      _mapController!.moveCamera(CameraUpdate.newLatLng(_selectedLocation!));
-    }
-  }
-
-  Future<void> _setMapStyle() async {
-    final style = await rootBundle.loadString('assets/map_style.json');
-    _mapController!.setMapStyle(style);
-  }
-
-  void _addMarker(LatLng position) {
-    if (!mounted) return; // Check before modifying the state
-    setState(() {
-      _markers.clear();
-      _markers.add(
-        Marker(
-          markerId: const MarkerId('selected'),
-          position: position,
-        ),
+      final address = await LocationUtils.getLocationName(
+        location.latitude,
+        location.longitude,
       );
-    });
+      if (!mounted) return;
+      setState(() => _selectedAddress = address);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _selectedAddress =
+            '${location.latitude.toStringAsFixed(4)}, ${location.longitude.toStringAsFixed(4)}',
+      );
+    }
   }
 
   @override
@@ -130,44 +137,150 @@ class _PickLocationPageState extends State<PickLocationPage> {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final accent = AppColors.accentOf(context);
     final localization = AppLocalizations.of(context)!;
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(localization.pick_location),
+        title: Text(
+          localization.pick_location,
+          style: AppTypography.display(context, size: 20),
+        ),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, color: scheme.outline),
+        ),
       ),
       body: _selectedLocation == null
-          ? const Center(
-              child: SpinKitWave(
-              color: Color.fromARGB(255, 133, 128,
-                  128), // Or use Theme.of(context).colorScheme.primary
-              size: 50.0,
-            ))
-          : GoogleMap(
-              onMapCreated: _onMapCreated,
-              initialCameraPosition: const CameraPosition(
-                target: LatLng(7.8514, 38.1856), // Worabe location
-                zoom: 15,
-              ),
-              // Limit zoom
-              markers: _markers,
-              onTap: (LatLng location) {
-                _checkPermissions(Permission.location, context);
-                setState(() {
-                  _selectedLocation = location;
-                  _addMarker(location);
-                });
-                _updateAddress(location);
-              },
+          ? Center(child: CircularProgressIndicator(color: accent))
+          : Stack(
+              children: [
+                GoogleMap(
+                  style: _mapStyle,
+                  myLocationEnabled: true,
+                  myLocationButtonEnabled: false,
+                  zoomControlsEnabled: false,
+                  mapToolbarEnabled: false,
+                  onMapCreated: (controller) {
+                    _mapController = controller;
+                    if (_selectedLocation != null) {
+                      controller.moveCamera(
+                        CameraUpdate.newCameraPosition(
+                          CameraPosition(
+                            target: _selectedLocation!,
+                            zoom: 15.6,
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                  initialCameraPosition: CameraPosition(
+                    target: _selectedLocation!,
+                    zoom: 15.6,
+                  ),
+                  markers: {
+                    Marker(
+                      markerId: const MarkerId('selected'),
+                      position: _selectedLocation!,
+                      icon: _pinIcon ?? BitmapDescriptor.defaultMarker,
+                      anchor: const Offset(0.5, 0.92),
+                    ),
+                  },
+                  onTap: (location) {
+                    setState(() => _selectedLocation = location);
+                    _updateAddress(location);
+                  },
+                ),
+                Positioned(
+                  top: 14,
+                  right: 14,
+                  child: Material(
+                    color: scheme.surface.withValues(alpha: 0.95),
+                    shape: const CircleBorder(),
+                    elevation: 2,
+                    child: IconButton(
+                      tooltip: 'Center on my location',
+                      onPressed: _locating ? null : _recenterOnUser,
+                      icon: _locating
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: accent,
+                              ),
+                            )
+                          : Icon(
+                              Icons.my_location_rounded,
+                              color: scheme.onSurface,
+                            ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 16 + MediaQuery.of(context).viewPadding.bottom,
+                  child: Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: scheme.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: scheme.outline),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.14),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.location_on_outlined,
+                              color: accent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _selectedAddress,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 48,
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              Navigator.pop(context, _selectedLocation);
+                            },
+                            icon: const Icon(Icons.check_rounded, size: 19),
+                            label: const Text(
+                              'Confirm Location',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () {
-          if (_selectedLocation != null) {
-            Navigator.pop(context, _selectedLocation);
-          }
-        },
-        child: const Icon(Icons.check),
-      ),
     );
   }
 }

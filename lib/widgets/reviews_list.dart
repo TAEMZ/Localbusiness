@@ -1,124 +1,200 @@
-import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:localbusiness/providers/business_provider.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:provider/provider.dart';
 import 'package:shimmer/shimmer.dart';
 
-class ReviewsList extends StatefulWidget {
+class ReviewsList extends StatelessWidget {
   const ReviewsList({super.key});
 
-  @override
-  State<ReviewsList> createState() => _ReviewsListState();
-}
-
-class _ReviewsListState extends State<ReviewsList> {
-  late Future<List<Map<String, dynamic>>> _fetchReviews;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchReviews = _getAllUserReviews();
+  String _initials(String name) {
+    final parts = name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'A';
+    if (parts.length == 1) return parts[0][0].toUpperCase();
+    return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
   }
 
-  // Fetch all reviews from "users/{userId}/reviews"
-  Future<List<Map<String, dynamic>>> _getAllUserReviews() async {
-    try {
-      // Fetch all user documents
-      final usersSnapshot =
-          await FirebaseFirestore.instance.collection('users').get();
+  String _formatDate(dynamic raw) {
+    DateTime? dt;
+    if (raw is Timestamp) dt = raw.toDate();
+    if (raw is DateTime) dt = raw;
+    if (dt == null) return '';
+    return DateFormat('MMM d').format(dt);
+  }
 
-      List<Map<String, dynamic>> reviews = [];
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final provider = Provider.of<BusinessProvider>(context);
+    final reviews = provider.allReviews.take(15).toList();
+    final badgeBg = isDark ? AppColors.badgeDarkBg : AppColors.badgeLightBg;
+    final badgeFg = isDark ? AppColors.badgeDarkFg : AppColors.badgeLightFg;
 
-      for (var userDoc in usersSnapshot.docs) {
-        // Fetch reviews from the user's "reviews" subcollection
-        final userReviewsSnapshot = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(userDoc.id)
-            .collection('reviews')
-            .orderBy('created_at', descending: true)
-            .get();
-
-        for (var reviewDoc in userReviewsSnapshot.docs) {
-          final reviewData = reviewDoc.data();
-
-          // Fetch the associated business details
-          final businessId = reviewData['business_id'];
-          if (businessId != null) {
-            final businessSnapshot = await FirebaseFirestore.instance
-                .collection('businesses')
-                .doc(businessId)
-                .get();
-
-            // Skip reviews where the associated business doesn't exist
-            if (businessSnapshot.exists) {
-              final businessName =
-                  businessSnapshot.data()?['name'] ?? 'Unknown';
-
-              // Add the review data with the business name
-              reviews.add({
-                'id': reviewDoc.id,
-                'businessName': businessName,
-                ...reviewData,
-              });
-            }
-          }
-        }
-      }
-      return reviews;
-    } catch (e) {
-      debugPrint('Error fetching reviews: $e');
-      return [];
+    if (provider.isLoadingReviews && reviews.isEmpty) {
+      final base = isDark ? const Color(0xFF232220) : const Color(0xFFE8E4DC);
+      final highlight =
+          isDark ? const Color(0xFF2E2C28) : const Color(0xFFF3F0EA);
+      return Shimmer.fromColors(
+        baseColor: base,
+        highlightColor: highlight,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: 3,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (_, __) => Container(
+            width: 272,
+            decoration: BoxDecoration(
+              color: base,
+              borderRadius: BorderRadius.circular(16),
+            ),
+          ),
+        ),
+      );
     }
-  }
 
-  Widget _buildShimmerLoader() {
-    return SizedBox(
-      height: 150, // Fixed height for horizontal scrolling
-      child: ListView.builder(
+    if (reviews.isEmpty) {
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Center(
+          child: Text(
+            'No reviews published yet.',
+            style: textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        itemCount: 5, // Number of shimmer placeholders
-        itemBuilder: (context, index) {
-          return Shimmer.fromColors(
-            baseColor: Colors.grey[300]!,
-            highlightColor: Colors.grey[100]!,
+        itemCount: reviews.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
+        itemBuilder: (_, index) {
+          final review = reviews[index];
+          final reviewer = (review['name'] ?? 'Anonymous').toString();
+          final businessName = (review['businessName'] ?? 'Business').toString();
+          final comment = (review['comment'] ?? '').toString();
+          final rating = ((review['rating'] as num?)?.toInt() ?? 0).clamp(0, 5);
+          final dateLabel = _formatDate(review['created_at']);
+
+          return SizedBox(
+            width: 276,
             child: Card(
-              margin: const EdgeInsets.all(8.0),
-              elevation: 3.0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12.0),
-              ),
-              child: Container(
-                width: 200,
-                padding: const EdgeInsets.all(12.0),
+              key: ValueKey('rev-${review['id']}'),
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      height: 16,
-                      width: 120,
-                      color: Colors.grey[300], // Placeholder for business name
+                    Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: badgeBg,
+                            border: Border.all(
+                              color: scheme.outline.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: Text(
+                            _initials(reviewer),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: badgeFg,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                reviewer,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                businessName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: AppColors.accentOf(context),
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (dateLabel.isNotEmpty)
+                          Text(
+                            dateLabel,
+                            style: AppTypography.numeric(
+                              context,
+                              size: 11,
+                              weight: FontWeight.w500,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
                     ),
-                    const SizedBox(height: 8),
-                    Container(
-                      height: 14,
-                      width: 80,
-                      color: Colors.grey[300], // Placeholder for reviewer name
-                    ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 11),
                     Row(
                       children: List.generate(
                         5,
-                        (index) => Container(
-                          height: 16,
-                          width: 16,
-                          margin: const EdgeInsets.only(right: 4.0),
-                          color: Colors.grey[300], // Placeholder for stars
+                        (i) => Icon(
+                          i < rating
+                              ? Icons.star_rounded
+                              : Icons.star_outline_rounded,
+                          color: i < rating
+                              ? AppColors.ratingStar
+                              : scheme.outline,
+                          size: 14.5,
                         ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Container(
-                      height: 14,
-                      width: 150,
-                      color: Colors.grey[300], // Placeholder for comment
+                    const SizedBox(height: 9),
+                    Expanded(
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.only(left: 10),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            left: BorderSide(color: scheme.outline, width: 2),
+                          ),
+                        ),
+                        child: Text(
+                          comment.isNotEmpty
+                              ? comment
+                              : 'Rated $rating out of 5.',
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.45,
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -127,89 +203,6 @@ class _ReviewsListState extends State<ReviewsList> {
           );
         },
       ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<List<Map<String, dynamic>>>(
-      future: _fetchReviews,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return _buildShimmerLoader(); // Use shimmer loader while loading
-        }
-        if (snapshot.hasError ||
-            snapshot.data == null ||
-            snapshot.data!.isEmpty) {
-          return const Center(
-            child: Text(
-              'No reviews available.',
-              style: TextStyle(color: Colors.grey),
-            ),
-          );
-        }
-
-        final reviews = snapshot.data!;
-        return ListView.builder(
-          scrollDirection: Axis.horizontal,
-          itemCount: reviews.length,
-          itemBuilder: (context, index) {
-            final review = reviews[index];
-            return Card(
-              margin: const EdgeInsets.all(8.0),
-              elevation: 3.0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12.0),
-              ),
-              child: Container(
-                width: 200,
-                padding: const EdgeInsets.all(12.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      review['businessName'] ?? 'No Business Name',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      review['name'] ?? 'Anonymous',
-                      style: const TextStyle(fontSize: 14),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: List.generate(
-                        review['rating']?.toInt() ?? 0,
-                        (index) => const Icon(Icons.star,
-                            color: Colors.amber, size: 16),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        child: Text(
-                          review['comment'] ?? '',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            color: Colors.grey,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
     );
   }
 }

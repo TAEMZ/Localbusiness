@@ -1,182 +1,397 @@
-import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/providers/business_provider.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:localbusiness/utils/business_hours.dart';
+import 'package:localbusiness/utils/distance_utils.dart';
 import 'package:localbusiness/views/user/details_page.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
-import 'package:localbusiness/widgets/locale_provider.dart';
+import 'package:localbusiness/widgets/owner_reply_card.dart';
+import 'package:localbusiness/widgets/smart_image.dart';
+import 'package:localbusiness/widgets/sonner_toast.dart';
 import 'package:provider/provider.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
-class UserBusinessCard extends StatefulWidget {
+class UserBusinessCard extends StatelessWidget {
   final Map<String, dynamic> businessData;
   final VoidCallback? onRemove;
+  final String removeLabel;
   final double? distance;
 
   const UserBusinessCard({
     super.key,
     required this.businessData,
     this.onRemove,
+    this.removeLabel = 'Remove',
     this.distance,
   });
 
   @override
-  _UserBusinessCardState createState() => _UserBusinessCardState();
-}
-
-class _UserBusinessCardState extends State<UserBusinessCard> {
-  bool isFavorite = false;
-  bool isBookmarked = false;
-
-  Future<void> _addToCollection(String collection) async {
-    try {
-      final userId = FirebaseAuth.instance.currentUser?.uid;
-      if (userId == null) return;
-
-      final docId = widget.businessData['id'];
-      final collectionRef = FirebaseFirestore.instance
-          .collection('users')
-          .doc(userId)
-          .collection(collection);
-
-      final existingDoc = await collectionRef.doc(docId).get();
-      if (!existingDoc.exists) {
-        await collectionRef.doc(docId).set(widget.businessData);
-        debugPrint('$collection: Added ${widget.businessData['name']}');
-      } else {
-        debugPrint('$collection: Already exists');
-      }
-    } catch (e) {
-      debugPrint('Failed to add to $collection: $e');
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final localization = AppLocalizations.of(context)!;
-    final localeProvider = Provider.of<LocaleProvider>(context);
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final provider = Provider.of<BusinessProvider>(context);
 
-    final String name = widget.businessData['name'] ?? 'No Name';
-    final String description =
-        widget.businessData['description'] ?? 'No Description';
-    final List<String> imageUrls =
-        (widget.businessData['images'] as List<dynamic>?)?.cast<String>() ?? [];
-    final String businessId = widget.businessData['id'] ?? '';
-    final String creatorId = widget.businessData['creatorId'];
+    final id = (businessData['id'] ?? '').toString();
+    final creatorId = (businessData['creatorId'] ?? '').toString();
+    final name = (businessData['name'] ?? 'Untitled Business').toString();
+    final description = (businessData['description'] ?? '').toString().trim();
+    final category = (businessData['category'] ?? '').toString().trim();
+    final city = (businessData['city'] ?? '').toString().trim();
+    final imageUrls =
+        (businessData['images'] as List<dynamic>?)?.cast<String>() ?? [];
+
+    final isFavorite = provider.isFavorite(id);
+    final isBookmarked = provider.isBookmarked(id);
+    final avgRating = provider.averageRatingForBusiness(id);
+    final reviewCount = provider.reviewCountForBusiness(id);
+    final hoursStatus = BusinessHours.evaluate(businessData);
+
+    final badgeBg = isDark ? AppColors.badgeDarkBg : AppColors.badgeLightBg;
+    final badgeFg = isDark ? AppColors.badgeDarkFg : AppColors.badgeLightFg;
+
+    Future<void> toggleSaved(String kind) async {
+      if (FirebaseAuth.instance.currentUser == null) {
+        Sonner.info(
+          context,
+          'Sign in required',
+          description: 'Create an account or sign in to save places.',
+        );
+        return;
+      }
+      HapticFeedback.selectionClick();
+      if (kind == 'fav') {
+        final was = provider.isFavorite(id);
+        await provider.toggleFavorite(businessData);
+        if (!context.mounted) return;
+        Sonner.success(
+          context,
+          was ? 'Removed from favorites' : 'Saved to favorites',
+          description: name,
+        );
+      } else {
+        final was = provider.isBookmarked(id);
+        await provider.toggleBookmark(businessData);
+        if (!context.mounted) return;
+        Sonner.success(
+          context,
+          was ? 'Bookmark removed' : 'Bookmarked',
+          description: name,
+        );
+      }
+    }
 
     return Card(
-      margin: const EdgeInsets.all(12.0),
-      elevation: 4.0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12.0)),
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) =>
-                  DetailsPage(businessId: businessId, creatorId: creatorId),
+              builder: (_) => DetailsPage(
+                businessId: id,
+                creatorId: creatorId,
+              ),
             ),
           );
         },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (widget.onRemove != null)
-              Align(
-                alignment: Alignment.topRight,
-                child: IconButton(
-                  icon: const FaIcon(
-                    FontAwesomeIcons.timesCircle,
-                    color: Color.fromARGB(
-                        255, 182, 183, 184), // Change the color to red
-                    size: 24, // Adjust the size as needed
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (imageUrls.isNotEmpty)
+                    _ImageCarousel(imageUrls: imageUrls, category: category)
+                  else
+                    SmartImage(url: '', category: category),
+                  // Subtle bottom scrim for crisp badge legibility
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 56,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.transparent,
+                              Colors.black.withValues(alpha: 0.45),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  onPressed: () {
-                    if (widget.onRemove != null) {
-                      widget.onRemove!();
-                      setState(() {});
-                    }
-                  },
-                  tooltip: 'Remove',
-                ),
+                  if (category.isNotEmpty)
+                    Positioned(
+                      left: 12,
+                      top: 12,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          category,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (reviewCount > 0)
+                    Positioned(
+                      right: 12,
+                      bottom: 10,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.star_rounded,
+                              size: 13,
+                              color: AppColors.ratingStar,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '${avgRating.toStringAsFixed(1)} ($reviewCount)',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
               ),
+            ),
 
-            // Image Carousel
-            if (imageUrls.isNotEmpty)
-              _ImageCarousel(imageUrls: imageUrls)
-            else
-              Container(
-                height: 150,
-                color: Colors.grey[300],
-                child: const Center(
-                  child: Icon(Icons.image, size: 50, color: Colors.grey),
-                ),
-              ),
-
-            // Business Details
             Padding(
-              padding: const EdgeInsets.all(12.0),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    name,
-                    style: const TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.bold),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: textTheme.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: -0.25,
+                                    ),
+                                  ),
+                                ),
+                                if (provider.isBusinessOwnerVerified(businessData)) ...[
+                                  const SizedBox(width: 5),
+                                  const VerifiedBadge(size: 16),
+                                ],
+                              ],
+                            ),
+                            if (description.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 6.0),
-                  Text(
-                    description,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, color: Colors.grey),
-                  ),
-                  if (widget.distance != null)
-                    Row(
-                      children: [
-                        const Icon(Icons.location_on,
-                            color: Colors.red, size: 16),
-                        const SizedBox(width: 4),
-                        Text(
-                          '${(widget.distance! / 1000).toStringAsFixed(1)} km away',
-                          style:
-                              const TextStyle(fontSize: 14, color: Colors.grey),
+                  const SizedBox(height: 12),
+
+                  // Bottom Metadata + Action Row
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            if (city.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: badgeBg,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.location_on_outlined,
+                                      size: 12.5,
+                                      color: badgeFg,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      city,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: badgeFg,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (hoursStatus.isKnown)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: hoursStatus.isOpen
+                                      ? badgeBg
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: hoursStatus.isOpen
+                                        ? scheme.outline
+                                        : scheme.outline.withValues(alpha: 0.6),
+                                  ),
+                                ),
+                                child: Text(
+                                  hoursStatus.label,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: hoursStatus.isOpen
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: hoursStatus.isOpen
+                                        ? badgeFg
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            if (distance != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  DistanceUtils.compactLabel(
+                                    distance!,
+                                    AppLocalizations.of(context)!,
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.primary,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (onRemove != null) ...[
+                        const SizedBox(width: 8),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: scheme.error,
+                            backgroundColor:
+                                scheme.errorContainer.withValues(alpha: 0.65),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: const Size(0, 34),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                          label: Text(
+                            removeLabel,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          onPressed: onRemove,
+                        ),
+                      ] else ...[
+                        _IconActionPill(
+                          icon: isFavorite
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_outline_rounded,
+                          color: isFavorite
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                          bg: isFavorite
+                              ? scheme.errorContainer.withValues(alpha: 0.7)
+                              : scheme.surfaceContainerHighest,
+                          tooltip: isFavorite
+                              ? 'Remove favorite'
+                              : 'Add to favorites',
+                          onTap: () => toggleSaved('fav'),
+                        ),
+                        const SizedBox(width: 8),
+                        _IconActionPill(
+                          icon: isBookmarked
+                              ? Icons.bookmark_rounded
+                              : Icons.bookmark_outline_rounded,
+                          color: isBookmarked
+                              ? scheme.primary
+                              : scheme.onSurfaceVariant,
+                          bg: isBookmarked
+                              ? scheme.primaryContainer
+                              : scheme.surfaceContainerHighest,
+                          tooltip:
+                              isBookmarked ? 'Remove bookmark' : 'Bookmark',
+                          onTap: () => toggleSaved('bm'),
                         ),
                       ],
-                    ),
-                  const SizedBox(height: 10.0),
-
-                  // Action Buttons
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      IconButton(
-                        icon: Icon(
-                          isFavorite ? Icons.favorite : Icons.favorite_border,
-                          color: isFavorite
-                              ? const Color.fromARGB(255, 255, 47, 32)
-                              : null,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            isFavorite = !isFavorite;
-                          });
-                          _addToCollection('favorites');
-                        },
-                      ),
-                      IconButton(
-                        icon: Icon(
-                          isBookmarked ? Icons.bookmark : Icons.bookmark_border,
-                          color: isBookmarked
-                              ? const Color.fromARGB(255, 126, 145, 255)
-                              : null,
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            isBookmarked = !isBookmarked;
-                          });
-                          _addToCollection('bookmarks');
-                        },
-                      ),
                     ],
                   ),
                 ],
@@ -189,13 +404,50 @@ class _UserBusinessCardState extends State<UserBusinessCard> {
   }
 }
 
-class _ImageCarousel extends StatefulWidget {
-  final List<String> imageUrls;
+class _IconActionPill extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final Color bg;
+  final String tooltip;
+  final VoidCallback onTap;
 
-  const _ImageCarousel({required this.imageUrls});
+  const _IconActionPill({
+    required this.icon,
+    required this.color,
+    required this.bg,
+    required this.tooltip,
+    required this.onTap,
+  });
 
   @override
-  _ImageCarouselState createState() => _ImageCarouselState();
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: SizedBox(
+            width: 38,
+            height: 38,
+            child: Icon(icon, size: 19, color: color),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ImageCarousel extends StatefulWidget {
+  final List<String> imageUrls;
+  final String? category;
+
+  const _ImageCarousel({required this.imageUrls, this.category});
+
+  @override
+  State<_ImageCarousel> createState() => _ImageCarouselState();
 }
 
 class _ImageCarouselState extends State<_ImageCarousel> {
@@ -203,57 +455,34 @@ class _ImageCarouselState extends State<_ImageCarousel> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    return Stack(
+      fit: StackFit.expand,
       children: [
-        // Image Carousel
-        SizedBox(
-          height: 150,
-          child: PageView.builder(
-            itemCount: widget.imageUrls.length,
-            onPageChanged: (index) {
-              setState(() {
-                _currentPage = index;
-              });
-            },
-            itemBuilder: (context, index) {
-              return Padding(
-                padding: const EdgeInsets.all(4.0),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12.0),
-                  child: Image.network(
-                    widget.imageUrls[index],
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) {
-                      return Container(
-                        color: Colors.grey[300],
-                        child: const Icon(Icons.broken_image,
-                            size: 50, color: Colors.grey),
-                      );
-                    },
-                  ),
-                ),
-              );
-            },
+        PageView.builder(
+          itemCount: widget.imageUrls.length,
+          onPageChanged: (index) => setState(() => _currentPage = index),
+          itemBuilder: (_, index) => SmartImage(
+            url: widget.imageUrls[index],
+            category: widget.category,
           ),
         ),
-
-        // Dots Indicator
         if (widget.imageUrls.length > 1)
-          Padding(
-            padding: const EdgeInsets.only(top: 8.0),
+          Positioned(
+            bottom: 10,
+            left: 12,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
               children: List.generate(
                 widget.imageUrls.length,
-                (index) => Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 4.0),
-                  width: 8.0,
-                  height: 8.0,
+                (index) => AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  margin: const EdgeInsets.only(right: 4),
+                  width: _currentPage == index ? 16 : 6,
+                  height: 6,
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
+                    borderRadius: BorderRadius.circular(99),
                     color: _currentPage == index
-                        ? const Color.fromARGB(255, 206, 150, 255)
-                        : Colors.grey.withOpacity(0.5),
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.55),
                   ),
                 ),
               ),

@@ -1,9 +1,15 @@
-import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:localbusiness/l10n/app_localizations.dart';
+import 'package:localbusiness/providers/business_provider.dart';
+import 'package:localbusiness/theme/app_theme.dart';
+import 'package:localbusiness/widgets/fade_slide_in.dart';
+import 'package:localbusiness/widgets/owner_reply_card.dart';
 import 'package:localbusiness/widgets/reviews_dialog.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
-import 'package:flutter_spinkit/flutter_spinkit.dart'; // Import your ReviewPage
+import 'package:localbusiness/widgets/sonner_toast.dart';
+import 'package:provider/provider.dart';
 
 class MyReviews extends StatefulWidget {
   const MyReviews({super.key});
@@ -13,200 +19,269 @@ class MyReviews extends StatefulWidget {
 }
 
 class _MyReviewsState extends State<MyReviews> {
-  Future<List<Map<String, dynamic>>> _fetchUserReviews() async {
-    final userId = FirebaseAuth.instance.currentUser?.uid;
-    if (userId == null) return [];
-
-    try {
-      final snapshot = await FirebaseFirestore.instance
-          .collection('users')
-          .doc(userId)
-          .collection('reviews')
-          .orderBy('created_at', descending: true)
-          .get();
-
-      List<Map<String, dynamic>> reviews = [];
-      for (var doc in snapshot.docs) {
-        final reviewData = doc.data();
-        final businessId = reviewData['business_id'];
-
-        if (businessId != null) {
-          final businessSnapshot = await FirebaseFirestore.instance
-              .collection('businesses')
-              .doc(businessId)
-              .get();
-
-          // Skip this review if the business doesn't exist
-          if (businessSnapshot.exists) {
-            final businessName = businessSnapshot.data()?['name'] ?? 'Unknown';
-
-            reviews.add({
-              'id': doc.id,
-              'businessName': businessName,
-              ...reviewData,
-            });
-          }
-        }
-      }
-      return reviews;
-    } catch (e) {
-      debugPrint('Error fetching reviews: $e');
-      return [];
-    }
+  String _formatDate(dynamic raw) {
+    DateTime? dt;
+    if (raw is Timestamp) dt = raw.toDate();
+    if (raw is DateTime) dt = raw;
+    if (dt == null) return '';
+    return DateFormat('MMM d, yyyy').format(dt);
   }
 
   Future<void> _deleteReview(String reviewId) async {
     final userId = FirebaseAuth.instance.currentUser?.uid;
     if (userId == null) return;
 
-    // Show confirmation dialog
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete Review'),
-        content: const Text('Are you sure you want to delete this review?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-
-    // If user confirmed deletion
-    if (confirmed == true) {
-      try {
-        await FirebaseFirestore.instance
-            .collection('users')
-            .doc(userId)
-            .collection('reviews')
-            .doc(reviewId)
-            .delete();
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Review deleted successfully')),
-        );
-
-        setState(() {}); // Refresh after deletion
-      } catch (e) {
-        debugPrint('Error deleting review: $e');
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to delete review')),
-        );
-      }
-    }
-  }
-
-  void _editReview(Map<String, dynamic> review) {
-    Navigator.push(
+    final confirmed = await Sonner.confirm(
       context,
-      MaterialPageRoute(
-        builder: (context) => ReviewPage(
-          businessId: review['business_id'], // Pass business ID
-          reviewData: review, // Pass review data to populate fields
-        ),
-      ),
-    ).then((_) {
-      setState(() {}); // Refresh the page when returning from ReviewPage
-    });
+      title: 'Delete Review',
+      message: 'This review will be permanently removed from your account.',
+      confirmLabel: 'Delete',
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    final provider = Provider.of<BusinessProvider>(context, listen: false);
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(userId)
+          .collection('reviews')
+          .doc(reviewId)
+          .delete();
+      provider.invalidateReviews();
+      if (!mounted) return;
+      Sonner.success(context, 'Review deleted');
+    } catch (e) {
+      if (!mounted) return;
+      Sonner.error(context, 'Failed to delete review', description: '$e');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
     final localization = AppLocalizations.of(context)!;
+    final accent = AppColors.accentOf(context);
+    final userId = FirebaseAuth.instance.currentUser?.uid;
+    final provider = Provider.of<BusinessProvider>(context);
+
+    final myReviews =
+        provider.allReviews.where((r) => r['userId'] == userId).toList();
+
     return Scaffold(
-      appBar: AppBar(title: Text(localization.my_reviews)),
-      body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: _fetchUserReviews(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(
-                child: SpinKitWave(
-              color: Color.fromARGB(255, 133, 128,
-                  128), // Or use Theme.of(context).colorScheme.primary
-              size: 50.0,
-            ));
-          }
-          if (snapshot.hasError ||
-              snapshot.data == null ||
-              snapshot.data!.isEmpty) {
-            return Center(child: Text(localization.no_reviews));
-          }
-
-          final reviews = snapshot.data!;
-          return ListView.builder(
-            itemCount: reviews.length,
-            itemBuilder: (context, index) {
-              final review = reviews[index];
-
-              return Card(
-                margin: const EdgeInsets.all(12.0),
-                elevation: 4.0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12.0),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Business Name
-                      Text(
-                        review['businessName'] ?? localization.no_business,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 8.0),
-                      // User Name
-                      Text(
-                        'Reviewer: ${review['name'] ?? localization.unknown}',
-                        style: const TextStyle(fontSize: 14),
-                      ),
-                      const SizedBox(height: 8.0),
-                      // Rating
-                      Row(
-                        children: List.generate(
-                          review['rating']?.toInt() ?? 0,
-                          (index) =>
-                              const Icon(Icons.star, color: Colors.amber),
-                        ),
-                      ),
-                      const SizedBox(height: 8.0),
-                      // Comment
-                      Text(
-                        review['comment'] ?? localization.no_comment,
-                        style:
-                            const TextStyle(fontSize: 14, color: Colors.grey),
-                      ),
-                      const SizedBox(height: 8.0),
-                      // Actions (Edit & Delete)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.edit, color: Colors.blue),
-                            onPressed: () => _editReview(review),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete, color: Colors.red),
-                            onPressed: () => _deleteReview(review['id']),
-                          ),
-                        ],
-                      ),
-                    ],
+      appBar: AppBar(
+        title: Text(localization.my_reviews),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Divider(height: 1, color: scheme.outline),
+        ),
+      ),
+      body: RefreshIndicator(
+        color: accent,
+        onRefresh: () => provider.fetchReviews(forceRefresh: true),
+        child: myReviews.isEmpty
+            ? ListView(
+                padding: const EdgeInsets.all(24),
+                children: [
+                  const SizedBox(height: 80),
+                  Center(
+                    child: Icon(
+                      Icons.rate_review_outlined,
+                      size: 48,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
-              );
-            },
-          );
-        },
+                  const SizedBox(height: 14),
+                  Text(
+                    localization.no_reviews,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.display(context, size: 22),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Reviews you publish will appear here for easy editing.',
+                    textAlign: TextAlign.center,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              )
+            : ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+                itemCount: myReviews.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
+                itemBuilder: (_, index) {
+                  final review = myReviews[index];
+                  final rating =
+                      ((review['rating'] as num?)?.toInt() ?? 0).clamp(0, 5);
+                  final dateLabel = _formatDate(review['created_at']);
+
+                  return FadeSlideIn(
+                    delayMs: (index * 40).clamp(0, 180),
+                    child: Card(
+                      key: ValueKey('myrev-${review['id']}'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    (review['businessName'] ??
+                                            localization.no_business)
+                                        .toString(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTypography.display(
+                                      context,
+                                      size: 18,
+                                    ),
+                                  ),
+                                ),
+                                if (dateLabel.isNotEmpty)
+                                  Text(
+                                    dateLabel,
+                                    style: AppTypography.numeric(
+                                      context,
+                                      size: 11.5,
+                                      weight: FontWeight.w500,
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: List.generate(
+                                5,
+                                (i) => Icon(
+                                  i < rating
+                                      ? Icons.star_rounded
+                                      : Icons.star_outline_rounded,
+                                  color: i < rating
+                                      ? AppColors.ratingStar
+                                      : scheme.outline,
+                                  size: 15.5,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.only(left: 12),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(
+                                    color: scheme.outline,
+                                    width: 2,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                (review['comment'] ?? localization.no_comment)
+                                    .toString(),
+                                style:
+                                    textTheme.bodyMedium?.copyWith(height: 1.55),
+                              ),
+                            ),
+                            if (((review['images'] as List<dynamic>?) ??
+                                    const [])
+                                .isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              ReviewPhotoStrip(
+                                imageUrls: (review['images'] as List<dynamic>)
+                                    .map((e) => e.toString())
+                                    .toList(),
+                                category:
+                                    review['businessCategory']?.toString(),
+                              ),
+                            ],
+                            if ((review['ownerReply'] ?? '')
+                                .toString()
+                                .trim()
+                                .isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              OwnerReplyCard(
+                                reply: review['ownerReply'].toString().trim(),
+                                repliedAt: review['ownerReplyAt'],
+                                businessName: review['businessName']?.toString(),
+                              ),
+                            ],
+                            const SizedBox(height: 14),
+                            Divider(
+                              height: 1,
+                              color: scheme.outline.withValues(alpha: 0.6),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 40,
+                                    child: OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(0, 40),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.edit_outlined,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Edit'),
+                                      onPressed: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) => ReviewPage(
+                                              businessId: review['business_id']
+                                                  as String,
+                                              reviewData: review,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 40,
+                                    child: OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(0, 40),
+                                        foregroundColor: scheme.error,
+                                        backgroundColor: scheme.errorContainer
+                                            .withValues(alpha: 0.55),
+                                        side: BorderSide(
+                                          color: scheme.error
+                                              .withValues(alpha: 0.25),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Delete'),
+                                      onPressed: () => _deleteReview(
+                                        review['id'] as String,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
       ),
     );
   }

@@ -48,8 +48,7 @@ dependencies:
   url_launcher: ^6.3.1
   share_plus: ^10.1.2
   lottie: ^3.3.1
-  sign_in_button: ^3.2.0
-  flutter_facebook_auth: ^7.1.1
+  sign_in_button: ^5.0.0
   google_sign_in: ^6.2.2
   geocoding: ^3.0.0
   cached_network_image: ^3.4.1
@@ -57,7 +56,7 @@ dependencies:
   scroll_to_index: ^3.0.1
   flutter_dotenv: ^5.2.1
   flutter_gemini: ^3.0.0
-  font_awesome_flutter: ^10.8.0
+  font_awesome_flutter: ^11.0.0
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
@@ -65,15 +64,16 @@ dependencies:
 
   flutter_localizations:
     sdk: flutter
-  intl: 0.19.0
+  intl: ^0.20.3
   icons_launcher: ^3.0.0
   firebase_messaging: ^15.2.4
   flutter_local_notifications: ^19.0.0
   convex_bottom_bar: ^3.2.0
   logger: ^2.5.0
   flutter_cache_manager: ^3.4.1
-  google_fonts: ^6.2.1
+  google_fonts: ^9.0.0
   firebase_remote_config: ^5.4.3
+  qr_flutter: ^4.1.0
 
 dev_dependencies:
   flutter_test:
@@ -90,12 +90,20 @@ dev_dependencies:
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 icons_launcher:
-  image_path: "assets/images/appp.jpg"
+  image_path: "assets/images/app_icon.png"
   platforms:
     android:
       enable: true
     ios:
       enable: true
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/app_icon.png"
+  adaptive_icon_background: "#141413"
+  adaptive_icon_foreground: "assets/images/app_icon_foreground.png"
+  remove_alpha_ios: true
 # The following section is specific to Flutter packages.
 flutter:
   generate: true
@@ -116,6 +124,14 @@ flutter:
     - assets/animations/mapanimation.json
     - assets/images/background.jpg
     - assets/animations/login.json
+    - assets/images/app_icon.png
+    - assets/images/welcome_hero.png
+    - assets/images/addis_coffee.png
+    - assets/images/addis_restaurant.png
+    - assets/images/addis_boutique.png
+    - assets/images/addis_fitness.png
+    - assets/images/pay_telebirr.png
+    - assets/images/pay_cbe_birr.png
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images
